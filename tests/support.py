@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
+import json
+import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -131,3 +136,50 @@ def tool_results(messages: Sequence[ModelMessage]) -> list[Any]:
         for part in message.parts
         if part.part_kind in ("tool-return", "retry-prompt")
     ]
+
+
+WEBHOOK_SECRET = "whsec_" + base64.b64encode(b"webhook-signing-key").decode()
+JPEG = b"\xff\xd8\xff\xe0" + b"jpeg-body"
+
+
+def event_json(
+    text: str | None = "hi",
+    *,
+    event_id: str = "evt_1",
+    type: str = "message.received",
+    sender_id: str = HUMAN,
+    receiver_id: str | None = LINE,
+    space_id: str = SPACE,
+    content: Mapping[str, Any] | None = None,
+    project_id: str = PROJECT,
+    **extra: Any,
+) -> JSON:
+    """A Photon event envelope as webhooks deliver it."""
+    message: JSON = {
+        "id": f"pho_msg_{event_id}",
+        "platform": "imessage",
+        "space": {"id": space_id},
+        "sentBy": {"id": sender_id, "kind": "agent" if sender_id == LINE else "human"},
+        "content": dict(content or {"type": "text", "text": text}),
+    }
+    if receiver_id is not None:
+        message["receivedBy"] = {"id": receiver_id}
+    return {"id": event_id, "type": type, "data": {"projectId": project_id, "object": message}, **extra}
+
+
+def signed(
+    body: bytes, *, delivery_id: str = "evt_1", secret: str = WEBHOOK_SECRET, at: float | None = None
+) -> dict[str, str]:
+    """Standard Webhooks signature headers for ``body``."""
+    timestamp = str(int(at if at is not None else time.time()))
+    key = base64.b64decode(secret.removeprefix("whsec_"))
+    digest = hmac.new(key, f"{delivery_id}.{timestamp}.".encode() + body, hashlib.sha256).digest()
+    return {
+        "webhook-id": delivery_id,
+        "webhook-timestamp": timestamp,
+        "webhook-signature": "v1," + base64.b64encode(digest).decode(),
+    }
+
+
+def body_of(event: JSON) -> bytes:
+    return json.dumps(event).encode()
