@@ -14,6 +14,7 @@ from pydantic_ai_photon.models import (
 )
 from pydantic_ai_photon.toolset import PhotonToolset
 from pydantic_ai_photon.webhook import (
+    ApprovalNotFoundError,
     InboundProcessor,
     PhotonMessage,
     PhotonWebhookEvent,
@@ -25,6 +26,7 @@ from pydantic_ai_photon.webhook import (
 __all__ = [
     "ALL_TOOLS",
     "DEFAULT_TOOLS",
+    "ApprovalNotFoundError",
     "ApprovalPolicy",
     "EmailOptions",
     "InboundProcessor",

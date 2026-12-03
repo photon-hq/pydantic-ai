@@ -11,7 +11,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from os import getenv
 from pathlib import Path
@@ -33,6 +34,7 @@ from pydantic_ai_photon.models import PhotonToolError
 
 __all__ = [
     "SUPPORTED_API_VERSIONS",
+    "ApprovalNotFoundError",
     "InboundProcessor",
     "PhotonMessage",
     "PhotonWebhookEvent",
@@ -60,6 +62,10 @@ class WebhookAuthError(Exception):
 class WebhookPayloadError(Exception):
     """The delivery is signed but cannot be used: malformed, for another project, or an unsupported version.
     Answer it with 400."""
+
+
+class ApprovalNotFoundError(ValueError):
+    """The conversation has no tool calls waiting for approval."""
 
 
 def _text(value: Any) -> str | None:
@@ -423,11 +429,24 @@ class InboundProcessor(Generic[AgentDepsT]):
                 approvals={call.tool_call_id: ToolDenied(SUPERSEDED) for call in pending.approvals}
             )
         prompt = await self._prompt(messages)
-        context = PhotonReplyContext(self.client.project_id, last_event.id, space_id, latest.agent_user_id)
+        context = PhotonReplyContext(
+            self.client.project_id, last_event.id, space_id, latest.agent_user_id, platform=latest.platform
+        )
         with reply_context(context):
             result = await self.agent.run(prompt, conversation=prior, deferred_tool_results=deferred, deps=self.deps)
         await self.store.save(result)
-        if context.replied or isinstance(result.output, DeferredToolRequests):
+        await self._send_reply(space_id, last_event.id, latest.agent_user_id, result, replied=context.replied)
+
+    async def _send_reply(
+        self,
+        space_id: str,
+        event_id: str,
+        sender_id: str | None,
+        result: AgentRunResult[Any],
+        *,
+        replied: bool,
+    ) -> None:
+        if replied or isinstance(result.output, DeferredToolRequests):
             return
         text = result.output if isinstance(result.output, str) else None
         if text is None or not text.strip():
@@ -436,8 +455,8 @@ class InboundProcessor(Generic[AgentDepsT]):
             await self.client.send(
                 space_id,
                 MessageContent.prepare(text),
-                idempotency_key=event_key(last_event.id, "reply"),
-                sender_id=latest.agent_user_id,
+                idempotency_key=event_key(event_id, "reply"),
+                sender_id=sender_id,
             )
         except PhotonToolError as error:
             if error.code != "IDEMPOTENCY_KEY_REUSED":
@@ -464,21 +483,112 @@ class InboundProcessor(Generic[AgentDepsT]):
         pending = conversation.deferred_tool_requests if conversation is not None else None
         return pending if pending is not None and pending.approvals else None
 
-    async def resolve_approvals(self, space_id: str, results: DeferredToolResults) -> AgentRunResult[Any]:
+    async def resolve_approvals(
+        self,
+        space_id: str,
+        results: DeferredToolResults | Callable[[DeferredToolRequests], DeferredToolResults],
+        *,
+        expected_revision: str | None = None,
+    ) -> AgentRunResult[Any]:
         """Continue a conversation with decisions on its pending sends, and save it.
 
+        ``results`` may be a ``DeferredToolResults`` or a function building one from the
+        conversation's current ``DeferredToolRequests`` under the per-space lock.
+
         Raises:
-            ConversationConflict: The conversation changed since the approval was requested, for
-                example because a newer message superseded it. The decision no longer applies.
-            ValueError: The conversation has nothing waiting for approval.
+            ConversationConflict: The conversation changed since ``expected_revision``, for example
+                because a newer message superseded it. The decision no longer applies.
+            ApprovalNotFoundError: The conversation has nothing waiting for approval.
+            ValueError: ``results`` has missing or unknown tool call IDs for the pending requests.
         """
         async with self._lock(space_id):
             conversation = await self.store.load(space_id)
-            if conversation is None or conversation.deferred_tool_requests is None:
-                raise ValueError(f"Nothing in {space_id} is waiting for approval.")
-            result = await self.agent.run(conversation=conversation, deferred_tool_results=results, deps=self.deps)
+            pending = conversation.deferred_tool_requests if conversation is not None else None
+            if conversation is None or pending is None or not (pending.approvals or pending.calls):
+                raise ApprovalNotFoundError(f"Nothing in {space_id} is waiting for approval.")
+            if expected_revision is not None and conversation.revision != expected_revision:
+                raise ConversationConflict(space_id)
+            resolved = results(pending) if callable(results) else results
+            _check_deferred_results(pending, resolved)
+            denied_own_space = _denied_space(space_id, pending, resolved)
+            last_event = await self._latest_event(space_id)
+            event_id = last_event.id if last_event is not None else f"approval-{conversation.revision or space_id}"
+            inbound_msg = last_event.message if last_event is not None else None
+            sender_id = (inbound_msg.agent_user_id if inbound_msg is not None else None) or self.client.agent_user_id
+            platform = inbound_msg.platform if inbound_msg is not None else None
+            context = (
+                PhotonReplyContext(self.client.project_id, event_id, space_id, sender_id, platform=platform)
+                if sender_id
+                else None
+            )
+            scope: AbstractContextManager[Any] = reply_context(context) if context is not None else nullcontext()
+            with scope:
+                result = await self.agent.run(conversation=conversation, deferred_tool_results=resolved, deps=self.deps)
             await self.store.save(result)
+            if not denied_own_space:
+                replied = context.replied if context is not None else _replied_in_run(space_id, result)
+                await self._send_reply(space_id, event_id, sender_id, result, replied=replied)
             return result
+
+    async def _latest_event(self, space_id: str) -> PhotonWebhookEvent | None:
+        payload = await self._events.latest_for_space(space_id)
+        if payload is None:
+            return None
+        try:
+            return PhotonWebhookEvent.from_payload(payload)
+        except WebhookPayloadError:
+            return None
+
+
+def _check_deferred_results(pending: DeferredToolRequests, results: DeferredToolResults) -> None:
+    approval_ids = {call.tool_call_id for call in pending.approvals}
+    call_ids = {call.tool_call_id for call in pending.calls}
+    if extra := set(results.approvals) - approval_ids:
+        raise ValueError(f"Unknown or superseded approval tool call IDs: {sorted(extra)}")
+    if extra_calls := set(results.calls) - call_ids:
+        raise ValueError(f"Unknown or superseded deferred tool call IDs: {sorted(extra_calls)}")
+    if missing := approval_ids - set(results.approvals):
+        raise ValueError(f"Missing approval decisions for tool call IDs: {sorted(missing)}")
+    if missing_calls := call_ids - set(results.calls):
+        raise ValueError(f"Missing deferred tool results for tool call IDs: {sorted(missing_calls)}")
+
+
+def _call_args(pending: DeferredToolRequests, call_id: str) -> dict[str, Any]:
+    validated = pending.validated_args.get(call_id)
+    if validated is not None:
+        return dict(validated)
+    for call in pending.approvals:
+        if call.tool_call_id == call_id:
+            try:
+                return dict(call.args_as_dict())
+            except ValueError:
+                return {}
+    return {}
+
+
+def _denied_space(space_id: str, pending: DeferredToolRequests, results: DeferredToolResults) -> bool:
+    for call in pending.approvals:
+        if call.tool_name != "send_message" and not call.tool_name.endswith("_send_message"):
+            continue
+        decision = results.approvals.get(call.tool_call_id)
+        if (decision is False or isinstance(decision, ToolDenied)) and (
+            _call_args(pending, call.tool_call_id).get("space_id") == space_id
+        ):
+            return True
+    return False
+
+
+def _replied_in_run(space_id: str, result: AgentRunResult[Any]) -> bool:
+    for message in result.new_messages():
+        for part in message.parts:
+            if (
+                part.part_kind == "tool-return"
+                and (part.tool_name == "send_message" or part.tool_name.endswith("_send_message"))
+                and isinstance(part.content, Mapping)
+                and cast(Mapping[str, Any], part.content).get("spaceId") == space_id
+            ):
+                return True
+    return False
 
 
 def _by_sender(events: list[PhotonWebhookEvent]) -> list[list[PhotonWebhookEvent]]:

@@ -391,7 +391,7 @@ async def test_a_new_message_supersedes_a_pending_approval(
     assert json.loads(send.calls.last.request.content)["content"]["text"] == "hello back"
 
 
-async def test_an_approval_sends_the_pending_message(
+async def test_an_approval_sends_the_pending_message_and_replies_to_sender(
     photon: respx.MockRouter, fixed: PhotonClient, database: Path
 ) -> None:
     send = photon.post(api_url("/messages")).respond(202, json=message_json())
@@ -405,9 +405,86 @@ async def test_an_approval_sends_the_pending_message(
         assert await inbound.pending_approvals(SPACE) is None
         with pytest.raises(ValueError, match="waiting for approval"):
             await inbound.resolve_approvals(SPACE, pending.build_results(approve_all=True))
-    body = json.loads(send.calls.last.request.content)
-    assert body["spaceId"] == "pho_spc_other" and body["content"]["text"] == "hi other"
-    assert send.calls.last.request.headers["idempotency-key"].startswith("approval-")
+    assert send.call_count == 2
+    first, second = json.loads(send.calls[0].request.content), json.loads(send.calls[1].request.content)
+    assert first["spaceId"] == "pho_spc_other" and first["content"]["text"] == "hi other"
+    assert send.calls[0].request.headers["idempotency-key"].startswith("approval-")
+    assert second["spaceId"] == SPACE and second["content"]["text"] == "hello back"
+    assert send.calls[1].request.headers["idempotency-key"] == "evt_1.reply"
+
+
+async def test_resolving_approval_opens_reply_context_for_follow_up_tool_reply(
+    photon: respx.MockRouter, client: PhotonClient, database: Path
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain(
+        ("tool", ("send_message", {"space_id": "pho_spc_other", "text": "hi other"})),
+        ("tool", ("send_message", {"space_id": SPACE, "text": "told bob for you"})),
+    )
+    # Only set sender on the cross-space target via space/users lookup so SPACE relies on reply_context.
+    photon.get(api_url("/spaces/pho_spc_other")).respond(
+        json={"id": "pho_spc_other", "platform": "imessage", "participantIds": [LINE, HUMAN]}
+    )
+    photon.get(api_url("/users")).respond(json={"items": [{"id": LINE, "kind": "agent", "platform": "imessage"}]})
+    async with processor(make_agent(client, brain), client, database) as inbound:
+        await inbound.submit(event("tell bob"))
+        await settle(inbound)
+        pending = await inbound.pending_approvals(SPACE)
+        assert pending is not None
+        resumed = await inbound.resolve_approvals(SPACE, pending.build_results(approve_all=True))
+    assert resumed.output == "hello back"
+    assert send.call_count == 2
+    bodies = [json.loads(call.request.content) for call in send.calls]
+    assert [(b["spaceId"], b["content"]["text"], b["senderId"]) for b in bodies] == [
+        ("pho_spc_other", "hi other", LINE),
+        (SPACE, "told bob for you", LINE),
+    ]
+
+
+async def test_denying_own_space_send_does_not_auto_reply(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    from pydantic_ai.tools import ToolDenied
+
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain(("tool", ("send_message", {"space_id": SPACE, "text": "draft reply"})))
+    async with processor(make_agent(fixed, brain, approval_policy=True), fixed, database) as inbound:
+        await inbound.submit(event("hi"))
+        await settle(inbound)
+        pending = await inbound.pending_approvals(SPACE)
+        assert pending is not None
+        decisions = {call.tool_call_id: ToolDenied("operator declined") for call in pending.approvals}
+        await inbound.resolve_approvals(SPACE, pending.build_results(approvals=decisions))
+    assert not send.called
+
+
+async def test_resolve_approvals_rejects_partial_decisions_and_stale_revisions(
+    fixed: PhotonClient, database: Path
+) -> None:
+    def two_calls(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart("send_message", {"space_id": "s1", "text": "a"}, tool_call_id="c1"),
+                    ToolCallPart("send_message", {"space_id": "s2", "text": "b"}, tool_call_id="c2"),
+                ]
+            )
+        return ModelResponse(parts=[TextPart("done")])
+
+    agent = Agent(
+        FunctionModel(two_calls), capabilities=[PhotonCapability(client=fixed)], output_type=[str, DeferredToolRequests]
+    )
+    async with processor(agent, fixed, database) as inbound:
+        await inbound.submit(event("text both"))
+        await settle(inbound)
+        pending = await inbound.pending_approvals(SPACE)
+        assert pending is not None
+        with pytest.raises(ValueError, match="Missing approval decisions"):
+            await inbound.resolve_approvals(SPACE, pending.build_results(approvals={"c1": False}))
+        with pytest.raises(ConversationConflict):
+            await inbound.resolve_approvals(
+                SPACE, pending.build_results(approve_all=True), expected_revision="stale-rev"
+            )
 
 
 async def test_images_reach_the_model_and_other_files_become_notes(

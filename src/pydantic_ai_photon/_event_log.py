@@ -87,3 +87,15 @@ class EventLog:
             return [json.loads(row[0]) for row in rows]
 
         return await self._run(select)
+
+    async def latest_for_space(self, space_id: str) -> dict[str, Any] | None:
+        """The payload of the most recent event recorded for ``space_id``, if any."""
+
+        def select(connection: sqlite3.Connection) -> dict[str, Any] | None:
+            row = connection.execute(
+                "SELECT payload FROM photon_events WHERE space_id = ? ORDER BY received_at DESC, rowid DESC LIMIT 1",
+                (space_id,),
+            ).fetchone()
+            return json.loads(row[0]) if row is not None else None
+
+        return await self._run(select)
