@@ -31,6 +31,7 @@ dependencies = [
 # SQLite conversation storage for InboundProcessor. An extra, because pydantic-ai-harness pins
 # pydantic-ai-slim to its own exact version.
 sqlite = ["pydantic-ai-harness>=0.77,<1"]
+examples = ["fastapi>=0.115", "uvicorn>=0.32"]
 
 [project.urls]
 Repository = "https://github.com/photon-hq/pydantic-ai"
@@ -68,7 +69,7 @@ line-length = 120
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
 [tool.pyright]
-include = ["src", "tests"]
+include = ["src", "tests", "examples"]
 pythonVersion = "3.11"
 typeCheckingMode = "strict"
 # Photon API results are JSON dicts; unknown-type reports on them add noise without catching bugs.
