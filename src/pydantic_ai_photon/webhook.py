@@ -324,13 +324,20 @@ class InboundProcessor(Generic[AgentDepsT]):
             return
         self._started = True
         recovered: dict[str, list[PhotonWebhookEvent]] = {}
+        skipped: list[str] = []
         for payload in await self._events.pending():
             try:
                 event = PhotonWebhookEvent.from_payload(payload)
             except WebhookPayloadError:
+                if isinstance(event_id := payload.get("id"), str):
+                    skipped.append(event_id)
                 continue
-            if event.message is not None:
-                recovered.setdefault(event.message.space_id, []).append(event)
+            if event.type != "message.received" or event.message is None or not self._answerable(event.message):
+                skipped.append(event.id)
+                continue
+            recovered.setdefault(event.message.space_id, []).append(event)
+        if skipped:
+            await self._events.finish(skipped)
         for space_id, events in recovered.items():
             logger.info("Photon: resuming %d unfinished events in %s", len(events), space_id)
             self._spawn(space_id, events)
@@ -355,13 +362,10 @@ class InboundProcessor(Generic[AgentDepsT]):
         if not self._started:
             raise RuntimeError("Start the InboundProcessor first: use it as `async with inbound:`.")
         message = event.message
-        if event.type != "message.received" or message is None:
+        if event.type != "message.received" or message is None or not self._answerable(message):
             return False
         if not await self._events.record(event.id, message.space_id, event.raw):
             logger.debug("Photon: event %s was already received", event.id)
-            return False
-        if not self._answerable(message):
-            await self._events.finish([event.id])
             return False
         self._add_to_batch(message.space_id, event)
         return True

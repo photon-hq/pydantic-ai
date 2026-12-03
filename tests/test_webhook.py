@@ -325,6 +325,27 @@ async def test_events_left_by_a_crash_are_handled_on_start(
     assert await EventLog(database).pending() == []
 
 
+async def test_unanswerable_pending_events_are_skipped_on_start(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    log = EventLog(database)
+    await log.record("evt_echo", SPACE, event_json("echo", event_id="evt_echo", sender_id=LINE))
+    await log.record("evt_read", SPACE, event_json(event_id="evt_read", content={"type": "message.read"}))
+    await log.record(
+        "evt_typing", SPACE, event_json(event_id="evt_typing", content={"type": "space.typing.update", "typing": True})
+    )
+    await log.record("evt_updated", SPACE, event_json(event_id="evt_updated", type="message.updated"))
+    await log.record("evt_no_receiver", SPACE, event_json("orphan", event_id="evt_no_receiver", receiver_id=None))
+    await log.record("evt_bad", SPACE, {"id": "evt_bad"})
+    brain = Brain()
+    async with processor(make_agent(fixed, brain), fixed, database) as inbound:
+        await settle(inbound)
+    assert brain.prompts == []
+    assert not send.called
+    assert await log.pending() == []
+
+
 async def test_a_failed_turn_is_finished_and_not_rerun(fixed: PhotonClient, database: Path) -> None:
     def broken(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         raise RuntimeError("model down")
