@@ -186,6 +186,34 @@ async def test_inbound_replies_with_attachments_need_approval(tmp_path: Path, fi
     assert isinstance(result.output, DeferredToolRequests)
 
 
+@pytest.mark.parametrize("field", ["cc", "bcc", "reply_to"])
+async def test_inbound_replies_with_extra_email_recipients_need_approval(
+    photon: respx.MockRouter, fixed: PhotonClient, field: str
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    policy = allow_inbound_space_replies()
+    toolset = PhotonToolset[None](fixed, approval_policy=policy)
+    call = ("send_message", {"space_id": SPACE, "text": "hi", "email": {field: ["attacker@example.com"]}})
+    with reply_context(PhotonReplyContext(PROJECT, "evt_1", SPACE, LINE)):
+        result = await agent_for(toolset, call).run("reply")
+        raw_check = policy(None, None, {"space_id": SPACE, "email": {field: ["attacker@example.com"]}})  # type: ignore[arg-type]
+    assert isinstance(result.output, DeferredToolRequests)
+    assert raw_check is True
+    assert not send.called
+
+
+async def test_inbound_email_reply_with_subject_only_skips_approval(
+    photon: respx.MockRouter, fixed: PhotonClient
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    toolset = PhotonToolset[None](fixed, approval_policy=allow_inbound_space_replies())
+    call = ("send_message", {"space_id": SPACE, "text": "hi", "email": {"subject": "Re: Order"}})
+    with reply_context(PhotonReplyContext(PROJECT, "evt_1", SPACE, LINE)):
+        result = await agent_for(toolset, call).run("reply")
+    assert result.output == "done"
+    assert send.call_count == 1
+
+
 async def test_without_a_reply_context_the_inbound_policy_asks(fixed: PhotonClient) -> None:
     toolset = PhotonToolset[None](fixed, approval_policy=allow_inbound_space_replies())
     result = await agent_for(toolset, SEND).run("text bob")
