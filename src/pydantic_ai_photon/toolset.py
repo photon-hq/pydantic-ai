@@ -19,7 +19,7 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import to_jsonable_python
 
 from pydantic_ai_photon._attachments import AttachmentPolicy, PreparedAttachment, read_attachment
-from pydantic_ai_photon._reply import current_reply
+from pydantic_ai_photon._reply import active_reply, current_reply
 from pydantic_ai_photon.approval import ApprovalPolicy
 from pydantic_ai_photon.client import MessageContent, PhotonClient, is_retryable
 from pydantic_ai_photon.models import (
@@ -78,12 +78,19 @@ def enabled_tools(
     return tuple(name for name in ALL_TOOLS if name in chosen)
 
 
-def build_instructions(enabled: Sequence[str]) -> str:
+def _prefixed(name: str, prefix: str | None) -> str:
+    return f"{prefix}_{name}" if prefix else name
+
+
+def build_instructions(enabled: Sequence[str], *, tool_prefix: str | None = None) -> str:
     """A short, stable system instruction that mentions only the tools that are on."""
     on = set(enabled)
     lines = ["Photon messaging tools:"]
     if {"create_or_get_user", "create_or_get_space", "send_message"} <= on:
-        lines.append("- To reach someone: create_or_get_user, then create_or_get_space, then send_message.")
+        find_user = _prefixed("create_or_get_user", tool_prefix)
+        open_space = _prefixed("create_or_get_space", tool_prefix)
+        send = _prefixed("send_message", tool_prefix)
+        lines.append(f"- To reach someone: {find_user}, then {open_space}, then {send}.")
     if "send_message" in on:
         lines.append(
             "- On a shared line the other person has to write first; a send to someone who has not fails and "
@@ -91,7 +98,9 @@ def build_instructions(enabled: Sequence[str]) -> str:
         )
         lines.append("- Never send bulk messages or keep messaging people who do not reply.")
     if {"send_message", "get_message"} <= on:
-        lines.append("- send_message returns once Photon accepts the message; call get_message to check delivery.")
+        send = _prefixed("send_message", tool_prefix)
+        get_msg = _prefixed("get_message", tool_prefix)
+        lines.append(f"- {send} returns once Photon accepts the message; call {get_msg} to check delivery.")
     if on & {"list_messages", "list_spaces"}:
         lines.append("- Lists are paged: pass nextPageToken back as page_token to read further.")
     lines.append(
@@ -126,6 +135,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         attachment_roots: Sequence[str | Path] | None = None,
         id: str | None = "photon",
         _client_per_run: bool = False,
+        _tool_prefix: str | None = None,
     ) -> None:
         """Create the toolset.
 
@@ -145,6 +155,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         if client is None and not _client_per_run:
             client = PhotonClient()
         self._client = client
+        self._tool_prefix = _tool_prefix
         self.enabled: tuple[ToolName, ...] = enabled_tools(include_tools, exclude_tools, all_tools)
         self.approval_policy = approval_policy
         directory = Path(attachment_dir) if attachment_dir is not None else None
@@ -193,18 +204,22 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         except PhotonToolError as error:
             raise self._for_model(name, error) from None
 
+    def _tool_name(self, name: str) -> str:
+        return _prefixed(name, self._tool_prefix)
+
     def _hint(self, tool: str, error: PhotonToolError) -> str | None:
         has_list_spaces = "list_spaces" in self.enabled
+        list_spaces_name = self._tool_name("list_spaces")
         if error.code == "OPERATION_UNAVAILABLE" and tool == "create_or_get_space":
             hint = (
                 "This platform cannot open a conversation first (Telegram). "
                 "Use the space_id from the person's inbound message"
             )
-            return hint + (", or find it with list_spaces." if has_list_spaces else ".")
+            return hint + (f", or find it with {list_spaces_name}." if has_list_spaces else ".")
         if error.code == "SPACE_REQUIRES_OWNED_AGENT":
             if has_list_spaces:
                 return (
-                    "A shared line cannot start a conversation; the person has to write first. Use list_spaces "
+                    f"A shared line cannot start a conversation; the person has to write first. Use {list_spaces_name} "
                     "with participant_handle to find the conversation created when they wrote in."
                 )
             return (
@@ -212,6 +227,8 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
                 "Use the space_id from the person's inbound message."
             )
         if error.hint:
+            if self._tool_prefix and error.code == "UNSUPPORTED_CONTENT":
+                return error.hint.replace("Call send_message ", f"Call {self._tool_name('send_message')} ")
             return error.hint
         if error.code == "NOT_FOUND" or error.code.endswith("_NOT_FOUND"):
             return "Check the ID. IDs come from earlier tool results or the inbound message context."
@@ -263,7 +280,17 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             platform: The platform of the conversation. It must match the users' platform.
             participant_ids: User IDs from create_or_get_user. One ID for a direct conversation.
         """
-        space = await self.client.create_or_get_space(platform, participant_ids, idempotency_key=f"space-{uuid4()}")
+        client = self.client
+        reply = active_reply(client.project_id)
+        inbound_line = reply.agent_user_id if reply is not None and reply.platform == platform else None
+        preferred_line = reply.agent_user_id if reply is not None and reply.platform is None else None
+        space = await client.create_or_get_space(
+            platform,
+            participant_ids,
+            idempotency_key=f"space-{uuid4()}",
+            agent_user_id=inbound_line,
+            preferred_agent_user_id=preferred_line,
+        )
         return summarize_space(space)
 
     async def get_space(self, space_id: str) -> SpaceSummary:
@@ -364,10 +391,12 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             if error.code == "IDEMPOTENCY_KEY_REUSED":
                 if reply is not None:
                     reply.replied = True
+                check_tools = [self._tool_name(t) for t in ("get_message", "list_messages") if t in self.enabled]
+                check = f" Check delivery with {' or '.join(check_tools)}." if check_tools else ""
                 return {
                     "spaceId": space_id,
                     "status": "already_submitted",
-                    "note": "This message was already submitted. Check delivery with get_message or list_messages.",
+                    "note": f"This message was already submitted.{check}",
                 }
             if claim is not None and reply is not None and is_retryable(error):
                 reply.release_key(claim)

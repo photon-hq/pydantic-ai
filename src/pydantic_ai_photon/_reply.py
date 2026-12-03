@@ -39,6 +39,7 @@ class PhotonReplyContext:
     event_id: str
     space_id: str
     agent_user_id: str
+    platform: str | None = None
     replied: bool = False
     _counts: dict[str, int] = field(default_factory=dict[str, int])
     _released: dict[str, set[int]] = field(default_factory=dict[str, set[int]])
@@ -78,6 +79,16 @@ def current_reply(space_id: str, project_id: str | None = None) -> PhotonReplyCo
     """The open reply context for this space, if the run answers a message there."""
     context = _current.get()
     if context is None or context.space_id != space_id:
+        return None
+    if project_id is not None and context.project_id != project_id:
+        return None
+    return context
+
+
+def active_reply(project_id: str | None = None) -> PhotonReplyContext | None:
+    """The open reply context for this project, regardless of target space."""
+    context = _current.get()
+    if context is None:
         return None
     if project_id is not None and context.project_id != project_id:
         return None

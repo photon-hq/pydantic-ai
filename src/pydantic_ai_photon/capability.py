@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from os import getenv
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
     policy such as ``allow_inbound_space_replies()``.
     """
 
+    client: PhotonClient | None = field(default=None, repr=False)
     project_id: str | None = None
     api_key: SecretStr | None = field(default=None, repr=False)
     agent_user_id: str | None = None
@@ -96,7 +98,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
                 raise ValueError("No Photon project ID. Pass project_id or set PHOTON_PROJECT_ID.")
             if not (api_key or getenv("PHOTON_API_KEY")):
                 raise ValueError("No Photon API key. Pass api_key or set PHOTON_API_KEY.")
-        self._client = client
+        self.client = client
         self.project_id = client.project_id if client is not None else project_id
         self.api_key = SecretStr(api_key) if isinstance(api_key, str) else api_key
         self.agent_user_id = agent_user_id
@@ -112,15 +114,23 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         self.id = id
         self.description = description
         self.defer_loading = defer_loading
-        self._enabled = enabled_tools(self.include_tools, self.exclude_tools, all_tools)
-        self._toolset = PhotonToolset[AgentDepsT](
-            client,
+        _ = self._toolset
+
+    @cached_property
+    def _enabled(self) -> tuple[ToolName, ...]:
+        return enabled_tools(self.include_tools, self.exclude_tools, self.all_tools)
+
+    @cached_property
+    def _toolset(self) -> PhotonToolset[AgentDepsT]:
+        return PhotonToolset[AgentDepsT](
+            self.client,
             include_tools=self._enabled,
-            approval_policy=approval_policy,
+            approval_policy=self.approval_policy,
             attachment_dir=self.attachment_dir,
             attachment_roots=self.attachment_roots,
-            id=id,
-            _client_per_run=client is None,
+            id=self.id,
+            _client_per_run=self.client is None,
+            _tool_prefix=self.tool_prefix,
         )
 
     @classmethod
@@ -134,13 +144,8 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
             raise ValueError("A spec cannot carry api_key or client; set PHOTON_API_KEY in the environment.")
         return cls(**kwargs)
 
-    @property
-    def client(self) -> PhotonClient | None:
-        """The shared client, if one was passed."""
-        return self._client
-
     def get_instructions(self) -> str | None:
-        return build_instructions(self._enabled) if self.include_instructions else None
+        return build_instructions(self._enabled, tool_prefix=self.tool_prefix) if self.include_instructions else None
 
     def get_toolset(self) -> AbstractToolset[AgentDepsT] | None:
         if self.tool_prefix:
@@ -148,7 +153,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         return self._toolset
 
     async def wrap_run(self, ctx: RunContext[AgentDepsT], *, handler: WrapRunHandler) -> AgentRunResult[Any]:
-        if self._client is not None:
+        if self.client is not None:
             return await handler()
         client = PhotonClient(
             self.project_id, api_key=self.api_key, agent_user_id=self.agent_user_id, base_url=self.base_url

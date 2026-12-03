@@ -361,3 +361,27 @@ async def test_get_message_returns_delivery_details(photon: respx.MockRouter, fi
     assert content["status"] == "accepted"
     assert content["timestamps"] == {"acceptedAt": "2026-07-01T00:00:00Z"}
     assert "projectId" not in content
+
+
+async def test_inbound_turn_uses_its_line_for_same_platform_spaces_only(
+    photon: respx.MockRouter, client: PhotonClient
+) -> None:
+    import httpx
+
+    users = photon.get(api_url("/users")).respond(json=page([user_json("pho_usr_sms_1", kind="agent", platform="sms")]))
+    create = photon.post(api_url("/spaces")).mock(
+        side_effect=[
+            httpx.Response(200, json=space_json("pho_spc_2", ("pho_usr_line_2", HUMAN))),
+            httpx.Response(200, json=space_json("pho_spc_sms", ("pho_usr_sms_1", HUMAN), platform="sms")),
+        ]
+    )
+    calls = (
+        ("create_or_get_space", {"platform": "imessage", "participant_ids": [HUMAN]}),
+        ("create_or_get_space", {"platform": "sms", "participant_ids": [HUMAN]}),
+    )
+    context = PhotonReplyContext(PROJECT, "evt_1", SPACE, "pho_usr_line_2", platform="imessage")
+    with reply_context(context):
+        await agent_for(PhotonToolset[None](client), *calls).run("x")
+    assert json.loads(create.calls[0].request.content)["participantIds"] == ["pho_usr_line_2", HUMAN]
+    assert json.loads(create.calls[1].request.content)["participantIds"] == [HUMAN, "pho_usr_sms_1"]
+    assert users.call_count == 1

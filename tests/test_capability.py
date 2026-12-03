@@ -23,6 +23,7 @@ from support import (
     problem,
     scripted,
     space_json,
+    tool_results,
     user_json,
 )
 
@@ -94,14 +95,42 @@ async def test_approval_pauses_the_run(photon_env: None) -> None:
     assert isinstance(result.output, DeferredToolRequests)
 
 
-async def test_a_prefix_renames_the_tools_and_keeps_approval(photon_env: None) -> None:
-    capability = PhotonCapability(tool_prefix="photon", agent_user_id=LINE)
+async def test_a_prefix_renames_the_tools_and_keeps_approval(photon_env: None, photon: respx.MockRouter) -> None:
+    capability = PhotonCapability(tool_prefix="photon", agent_user_id=LINE, all_tools=True)
+    instructions = capability.get_instructions()
+    assert instructions is not None
+    assert "photon_create_or_get_user, then photon_create_or_get_space, then photon_send_message" in instructions
+    assert "photon_send_message returns once Photon accepts the message; call photon_get_message" in instructions
     agent = Agent(
         scripted(("photon_send_message", SEND[1])), capabilities=[capability], output_type=[str, DeferredToolRequests]
     )
     result = await agent.run("text bob")
     assert isinstance(result.output, DeferredToolRequests)
     assert result.output.approvals[0].tool_name == "photon_send_message"
+
+    photon.post(api_url("/spaces")).mock(return_value=problem(422, "SPACE_REQUIRES_OWNED_AGENT"))
+    hint_agent = Agent(
+        scripted(("photon_create_or_get_space", {"platform": "imessage", "participant_ids": ["pho_usr_bob"]})),
+        capabilities=[capability],
+        output_type=[str, DeferredToolRequests],
+    )
+    hint_run = await hint_agent.run("open")
+    assert "photon_list_spaces" in str(tool_results(hint_run.all_messages())[0].content)
+
+
+async def test_combining_capabilities_merges_fields_and_rebuilds_toolset(
+    photon_env: None, photon: respx.MockRouter, client: PhotonClient
+) -> None:
+    photon.get(api_url("/messages/pho_msg_1")).respond(json=message_json())
+    combined = PhotonCapability.combine(
+        [PhotonCapability(client=client), PhotonCapability(include_tools=["get_message"], tool_prefix="photon")]
+    )
+    assert isinstance(combined, PhotonCapability)
+    assert combined.client is client
+    toolset = combined.get_toolset()
+    assert toolset is not None
+    agent = Agent(scripted(("photon_get_message", {"message_id": "pho_msg_1"})), capabilities=[combined])
+    assert (await agent.run("check")).output == "done"
 
 
 async def test_the_key_never_reaches_messages_or_spans(photon_env: None, photon: respx.MockRouter) -> None:

@@ -348,25 +348,36 @@ class PhotonClient:
         )
 
     async def create_or_get_space(
-        self, platform: str, participant_ids: Sequence[str], *, idempotency_key: str
+        self,
+        platform: str,
+        participant_ids: Sequence[str],
+        *,
+        idempotency_key: str,
+        agent_user_id: str | None = None,
+        preferred_agent_user_id: str | None = None,
     ) -> dict[str, Any]:
         """Create or get a space with the project's agent user added. iMessage needs it listed first."""
         participants = list(dict.fromkeys(participant_ids))
-        if self._agent_user_id:
-            agent_ids = [self._agent_user_id]
+        fixed = self._agent_user_id or agent_user_id
+        if fixed:
+            agent_ids = [fixed]
         else:
             agents = await self._agent_users_on(platform, refresh=False)
             if not agents:
                 agents = await self._agent_users_on(platform, refresh=True)
             agent_ids = [user["id"] for user in agents]
         if not any(agent_id in participants for agent_id in agent_ids):
-            if len(agent_ids) != 1:
+            if len(agent_ids) == 1:
+                chosen = agent_ids[0]
+            elif preferred_agent_user_id and preferred_agent_user_id in agent_ids:
+                chosen = preferred_agent_user_id
+            else:
                 raise PhotonToolError(
                     "SENDER_UNRESOLVED",
                     f"The project has {len(agent_ids)} agent users on {platform}: {', '.join(agent_ids) or 'none'}.",
                     hint="Set agent_user_id on PhotonCapability or PHOTON_AGENT_USER_ID.",
                 )
-            participants.append(agent_ids[0])
+            participants.append(chosen)
         if platform == "imessage":
             participants.sort(key=lambda user_id: user_id not in agent_ids)
         space = cast(
@@ -378,6 +389,9 @@ class PhotonClient:
             ),
         )
         self._spaces.put(space["id"], space)
+        in_space = [aid for aid in agent_ids if aid in set(space.get("participantIds") or participants)]
+        if len(in_space) == 1:
+            self._senders.put(space["id"], in_space[0])
         return space
 
     # -- sending -----------------------------------------------------------------
