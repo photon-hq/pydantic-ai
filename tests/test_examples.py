@@ -79,4 +79,5 @@ def test_webhook_example_answers_and_approves(example_env: None, photon: respx.M
         assert decided.status_code == 200
         assert http.get(f"/approvals/{SPACE}").json() == []
         assert http.post(f"/approvals/{SPACE}", json={"x": {"action": "approve"}}).status_code == 404
-    assert json.loads(send.calls.last.request.content)["content"]["text"] == "late!"
+    sent = [json.loads(call.request.content) for call in send.calls]
+    assert [(m["spaceId"], m["content"]["text"]) for m in sent] == [("pho_spc_other", "late!"), (SPACE, "done")]
