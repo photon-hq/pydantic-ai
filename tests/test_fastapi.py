@@ -62,3 +62,44 @@ def test_the_approval_routes_can_be_left_out(client: PhotonClient, tmp_path: Pat
     inbound = InboundProcessor(make_agent(client, Brain()), client=client, database=tmp_path / "app.db")
     with TestClient(app_for(inbound, approvals_path=None)) as http:
         assert http.get(f"/approvals/{SPACE}").status_code == 404
+
+
+def test_the_router_returns_400_for_partial_decisions_and_409_for_stale_ids(
+    photon: respx.MockRouter, client: PhotonClient, tmp_path: Path
+) -> None:
+    from pydantic_ai import Agent, DeferredToolRequests
+    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    from pydantic_ai_photon import PhotonCapability
+
+    client._agent_user_id = "pho_usr_line"  # pyright: ignore[reportPrivateUsage]
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+
+    def two_calls(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart("send_message", {"space_id": "s1", "text": "a"}, tool_call_id="c1"),
+                    ToolCallPart("send_message", {"space_id": "s2", "text": "b"}, tool_call_id="c2"),
+                ]
+            )
+        return ModelResponse(parts=[TextPart("done")])
+
+    agent = Agent(
+        FunctionModel(two_calls),
+        capabilities=[PhotonCapability(client=client)],
+        output_type=[str, DeferredToolRequests],
+    )
+    inbound = InboundProcessor(agent, client=client, database=tmp_path / "app.db", batch_window=0.01)
+    with TestClient(app_for(inbound)) as http:
+        body = body_of(event_json("text both"))
+        assert http.post("/webhooks/photon", content=body, headers=signed(body)).status_code == 204
+        pending = wait_for(http, f"/approvals/{SPACE}")
+        assert len(pending) == 2
+        partial = http.post(f"/approvals/{SPACE}", json={"c1": {"action": "deny"}})
+        assert partial.status_code == 400
+        stale = http.post(f"/approvals/{SPACE}", json={"old_call": {"action": "approve"}})
+        assert stale.status_code == 409
+        both = http.post(f"/approvals/{SPACE}", json={"c1": {"action": "deny"}, "c2": {"action": "deny"}})
+        assert both.status_code == 200

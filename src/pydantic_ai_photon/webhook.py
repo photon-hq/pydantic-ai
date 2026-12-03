@@ -594,7 +594,7 @@ class InboundProcessor(Generic[AgentDepsT]):
 
     async def pending_approvals(self, space_id: str) -> DeferredToolRequests | None:
         """The sends in this conversation waiting for approval, if any."""
-        conversation = await self.store.load(space_id)
+        conversation = await self.store.load(space_id, limit=self.history_limit)
         pending = conversation.deferred_tool_requests if conversation is not None else None
         return pending if pending is not None and pending.approvals else None
 
@@ -617,7 +617,7 @@ class InboundProcessor(Generic[AgentDepsT]):
             ValueError: ``results`` has missing or unknown tool call IDs for the pending requests.
         """
         async with self._lock(space_id):
-            conversation = await self.store.load(space_id)
+            conversation = await self.store.load(space_id, limit=self.history_limit)
             pending = conversation.deferred_tool_requests if conversation is not None else None
             if conversation is None or pending is None or not (pending.approvals or pending.calls):
                 raise ApprovalNotFoundError(f"Nothing in {space_id} is waiting for approval.")

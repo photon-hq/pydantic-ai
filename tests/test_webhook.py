@@ -724,13 +724,30 @@ async def test_history_limit_changes_what_is_loaded_not_what_is_stored(
 ) -> None:
     from pydantic_ai.conversation_store import InMemoryConversationStore
 
+    class RecordingStore(InMemoryConversationStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.limits: list[int | None] = []
+
+        async def load(self, conversation_id: str, *, limit: int | None = None, scope: str | None = None) -> Any:
+            self.limits.append(limit)
+            return await super().load(conversation_id, limit=limit, scope=scope)
+
     photon.post(api_url("/messages")).respond(202, json=message_json())
-    store = InMemoryConversationStore()
-    brain = Brain()
+    store = RecordingStore()
+    brain = Brain(
+        ("text", "one"),
+        ("text", "two"),
+        ("tool", ("send_message", {"space_id": "pho_spc_other", "text": "ask"})),
+    )
     async with processor(make_agent(fixed, brain), fixed, database, store=store, history_limit=2) as inbound:
         for index in range(3):
             await inbound.submit(event(f"turn {index}", event_id=f"evt_{index}"))
             await settle(inbound)
+        pending = await inbound.pending_approvals(SPACE)
+        assert pending is not None
+        await inbound.resolve_approvals(SPACE, pending.build_results(approve_all=True))
     assert len(brain.histories[2]) <= 3
+    assert store.limits == [2, 2, 2, 2, 2]
     stored = await store.load(SPACE)
-    assert stored is not None and len(stored.messages) == 6
+    assert stored is not None and len(stored.messages) >= 6

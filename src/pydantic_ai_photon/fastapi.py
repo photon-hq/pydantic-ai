@@ -13,11 +13,19 @@ try:
 except ImportError as error:  # pragma: no cover
     raise ImportError("The FastAPI router needs FastAPI. Install pydantic-ai-photon[fastapi].") from error
 from pydantic import BaseModel
+from pydantic_ai import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.conversation_store import ConversationConflict
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.tools import ToolApproved, ToolDenied
 
 from pydantic_ai_photon.approval import inspect_send_approvals
-from pydantic_ai_photon.webhook import InboundProcessor, WebhookAuthError, WebhookPayloadError, parse_webhook
+from pydantic_ai_photon.webhook import (
+    ApprovalNotFoundError,
+    InboundProcessor,
+    WebhookAuthError,
+    WebhookPayloadError,
+    parse_webhook,
+)
 
 __all__ = ["Decision", "photon_router"]
 
@@ -83,23 +91,32 @@ def photon_router(
 
     @router.post(f"{approvals_path}/{{space_id}}")
     async def decide(space_id: str, decisions: dict[str, Decision]) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
-        pending = await inbound.pending_approvals(space_id)
-        if pending is None:
-            raise HTTPException(status_code=404, detail="Nothing is waiting for approval.")
-        args = {item.tool_call_id: item.args for item in inspect_send_approvals(pending)}
-        results: dict[str, ToolApproved | ToolDenied] = {}
-        for tool_call_id, decision in decisions.items():
-            if decision.action == "deny":
-                results[tool_call_id] = ToolDenied("The operator declined this message.")
-            elif decision.text is not None:
-                results[tool_call_id] = ToolApproved(
-                    override_args={**args.get(tool_call_id, {}), "text": decision.text}
+        def build(pending: DeferredToolRequests) -> DeferredToolResults:
+            approval_ids = {call.tool_call_id for call in pending.approvals}
+            if set(decisions) - approval_ids:
+                raise ConversationConflict(space_id)
+            if missing := approval_ids - set(decisions):
+                raise HTTPException(
+                    status_code=400, detail=f"Every pending approval needs a decision; missing: {sorted(missing)}"
                 )
-            else:
-                results[tool_call_id] = ToolApproved()
+            args = {item.tool_call_id: item.args for item in inspect_send_approvals(pending)}
+            results: dict[str, ToolApproved | ToolDenied] = {}
+            for tool_call_id, decision in decisions.items():
+                if decision.action == "deny":
+                    results[tool_call_id] = ToolDenied("The operator declined this message.")
+                elif decision.text is not None:
+                    results[tool_call_id] = ToolApproved(
+                        override_args={**args.get(tool_call_id, {}), "text": decision.text}
+                    )
+                else:
+                    results[tool_call_id] = ToolApproved()
+            return pending.build_results(approvals=results)
+
         try:
-            result = await inbound.resolve_approvals(space_id, pending.build_results(approvals=results))
-        except (ValueError, ConversationConflict) as error:
+            result = await inbound.resolve_approvals(space_id, build)
+        except ApprovalNotFoundError:
+            raise HTTPException(status_code=404, detail="Nothing is waiting for approval.") from None
+        except (ValueError, ConversationConflict, UserError) as error:
             raise HTTPException(status_code=409, detail=f"The approval no longer applies: {error}") from None
         return {"output": result.output if isinstance(result.output, str) else None}
 
