@@ -315,6 +315,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         batch_max_wait: float = 10.0,
         reply_check_after: float | None = 5.0,
         on_reply_failed: ReplyFailedHandler | None = None,
+        history_limit: int | None = None,
     ) -> None:
         """Create a processor.
 
@@ -332,6 +333,8 @@ class InboundProcessor(Generic[AgentDepsT]):
                 did not fail. Photon can accept a message and fail it afterwards. ``None`` turns the check off.
             on_reply_failed: Called when that check finds the automatic reply failed, with the last event of the
                 turn and the message. A failure is also logged as a warning.
+            history_limit: Load only this many of a conversation's most recent messages for each turn. The
+                stored conversation keeps every message. Defaults to no limit.
         """
         if database is None:
             raise ValueError("InboundProcessor needs database= for its event table.")
@@ -344,6 +347,9 @@ class InboundProcessor(Generic[AgentDepsT]):
         self.deps = deps
         self.batch_window = batch_window
         self.batch_max_wait = batch_max_wait
+        if history_limit is not None and history_limit < 1:
+            raise ValueError("history_limit must be at least 1")
+        self.history_limit = history_limit
         self._events = EventLog(database)
         self.store = store if store is not None else _sqlite_store(database)
         self._batches: dict[str, _Batch] = {}
@@ -465,7 +471,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         messages = [event.message for event in events if event.message is not None]
         latest, last_event = messages[-1], events[-1]
         assert latest.agent_user_id is not None
-        prior = await self.store.load(space_id) or Conversation(conversation_id=space_id)
+        prior = await self.store.load(space_id, limit=self.history_limit) or Conversation(conversation_id=space_id)
         deferred: DeferredToolResults | None = None
         pending = prior.deferred_tool_requests
         if pending is not None and pending.approvals:

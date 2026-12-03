@@ -717,3 +717,20 @@ async def test_stop_cancels_a_pending_check(photon: respx.MockRouter, fixed: Pho
         await settle(inbound)
     assert not inbound._reply_checks  # pyright: ignore[reportPrivateUsage]
     assert not check.called
+
+
+async def test_history_limit_changes_what_is_loaded_not_what_is_stored(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    from pydantic_ai.conversation_store import InMemoryConversationStore
+
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    store = InMemoryConversationStore()
+    brain = Brain()
+    async with processor(make_agent(fixed, brain), fixed, database, store=store, history_limit=2) as inbound:
+        for index in range(3):
+            await inbound.submit(event(f"turn {index}", event_id=f"evt_{index}"))
+            await settle(inbound)
+    assert len(brain.histories[2]) <= 3
+    stored = await store.load(SPACE)
+    assert stored is not None and len(stored.messages) == 6

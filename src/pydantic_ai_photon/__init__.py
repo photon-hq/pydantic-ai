@@ -1,6 +1,11 @@
 """Photon messaging for Pydantic AI agents."""
 
-from pydantic_ai_photon.approval import ApprovalPolicy, allow_inbound_space_replies
+from pydantic_ai_photon.approval import (
+    ApprovalPolicy,
+    SendApproval,
+    allow_inbound_space_replies,
+    inspect_send_approvals,
+)
 from pydantic_ai_photon.capability import Photon, PhotonCapability
 from pydantic_ai_photon.client import PhotonClient
 from pydantic_ai_photon.models import (
@@ -38,10 +43,12 @@ __all__ = [
     "PhotonToolset",
     "PhotonWebhookEvent",
     "Platform",
+    "SendApproval",
     "TelegramOptions",
     "ToolName",
     "WebhookAuthError",
     "WebhookPayloadError",
     "allow_inbound_space_replies",
+    "inspect_send_approvals",
     "parse_webhook",
 ]

@@ -1,0 +1,64 @@
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import respx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from support import SPACE, WEBHOOK_SECRET, api_url, body_of, event_json, message_json, signed
+from test_webhook import Brain, make_agent
+
+from pydantic_ai_photon import InboundProcessor, PhotonClient
+from pydantic_ai_photon.fastapi import photon_router
+
+
+def app_for(inbound: InboundProcessor[Any], **options: Any) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+        async with inbound:
+            yield
+
+    app = FastAPI(lifespan=lifespan)
+    app.include_router(photon_router(inbound, secret=WEBHOOK_SECRET, **options))
+    return app
+
+
+def wait_for(http: TestClient, path: str) -> list[Any]:
+    for _ in range(300):
+        pending = http.get(path).json()
+        if pending:
+            return pending
+        time.sleep(0.02)
+    raise AssertionError("nothing became pending")
+
+
+def test_the_router_answers_and_approves(photon: respx.MockRouter, client: PhotonClient, tmp_path: Path) -> None:
+    client._agent_user_id = "pho_usr_line"  # pyright: ignore[reportPrivateUsage]
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain(("tool", ("send_message", {"space_id": "pho_spc_other", "text": "hi other"})))
+    inbound = InboundProcessor(
+        make_agent(client, brain), client=client, database=tmp_path / "app.db", batch_window=0.01
+    )
+    with TestClient(app_for(inbound)) as http:
+        body = body_of(event_json("tell bob"))
+        assert http.post("/webhooks/photon", content=body).status_code == 401
+        bad = body_of(event_json(project_id="pho_prj_other"))
+        assert http.post("/webhooks/photon", content=bad, headers=signed(bad)).status_code == 400
+        assert http.post("/webhooks/photon", content=body, headers=signed(body)).status_code == 204
+        pending = wait_for(http, f"/approvals/{SPACE}")
+        assert pending[0]["args"]["text"] == "hi other"
+        decided = http.post(f"/approvals/{SPACE}", json={pending[0]["tool_call_id"]: {"action": "deny"}})
+        assert decided.status_code == 200
+        assert http.post(f"/approvals/{SPACE}", json={"x": {"action": "approve"}}).status_code == 404
+    assert not any(json.loads(call.request.content)["spaceId"] == "pho_spc_other" for call in send.calls)
+
+
+def test_the_approval_routes_can_be_left_out(client: PhotonClient, tmp_path: Path) -> None:
+    inbound = InboundProcessor(make_agent(client, Brain()), client=client, database=tmp_path / "app.db")
+    with TestClient(app_for(inbound, approvals_path=None)) as http:
+        assert http.get(f"/approvals/{SPACE}").status_code == 404

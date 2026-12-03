@@ -139,11 +139,45 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         return "PhotonCapability"
 
     @classmethod
-    def from_spec(cls, *args: Any, **kwargs: Any) -> PhotonCapability[Any]:
-        """Build from a spec file. The key comes from the environment, so it is never committed in a spec."""
-        if args or {"api_key", "client"} & set(kwargs):
-            raise ValueError("A spec cannot carry api_key or client; set PHOTON_API_KEY in the environment.")
-        return cls(**kwargs)
+    def from_spec(
+        cls,
+        *,
+        project_id: str | None = None,
+        agent_user_id: str | None = None,
+        base_url: str | None = None,
+        include_tools: list[ToolName] | None = None,
+        exclude_tools: list[ToolName] | None = None,
+        all_tools: bool = False,
+        approval_policy: bool = True,
+        include_instructions: bool = True,
+        tool_prefix: str | None = None,
+        attachment_dir: str | None = None,
+        attachment_roots: list[str] | None = None,
+        id: str | None = "photon",
+        description: str | None = None,
+        defer_loading: bool = False,
+    ) -> PhotonCapability[Any]:
+        """Build from an agent spec file (``Agent.from_spec`` / ``Agent.from_file``).
+
+        The API key is read from ``PHOTON_API_KEY``, so it never sits in a spec file. In a spec,
+        ``approval_policy`` is a boolean; a policy function has to be passed in code.
+        """
+        return cls(
+            project_id=project_id,
+            agent_user_id=agent_user_id,
+            base_url=base_url,
+            include_tools=include_tools,
+            exclude_tools=exclude_tools,
+            all_tools=all_tools,
+            approval_policy=approval_policy,
+            include_instructions=include_instructions,
+            tool_prefix=tool_prefix,
+            attachment_dir=attachment_dir,
+            attachment_roots=attachment_roots,
+            id=id,
+            description=description,
+            defer_loading=defer_loading,
+        )
 
     def get_instructions(self) -> str | None:
         return build_instructions(self._enabled, tool_prefix=self.tool_prefix) if self.include_instructions else None

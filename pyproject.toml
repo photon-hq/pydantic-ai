@@ -32,6 +32,7 @@ dependencies = [
 # pydantic-ai-slim to its own exact version.
 sqlite = ["pydantic-ai-harness>=0.77,<1"]
 examples = ["fastapi>=0.115", "uvicorn>=0.32"]
+fastapi = ["fastapi>=0.115"]
 
 [project.urls]
 Repository = "https://github.com/photon-hq/pydantic-ai"

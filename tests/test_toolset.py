@@ -416,3 +416,20 @@ async def test_the_model_sees_the_request_id(photon: respx.MockRouter, fixed: Ph
     part = tool_results(result.all_messages())[0]
     assert outcome(part) == "failed"
     assert "Photon request ID: pho_req_abc" in str(part.content)
+
+
+def test_inspecting_approvals_reads_validated_then_raw_arguments() -> None:
+    from pydantic_ai.messages import ToolCallPart
+
+    from pydantic_ai_photon import inspect_send_approvals
+
+    requests = DeferredToolRequests(
+        approvals=[
+            ToolCallPart("send_message", {"space_id": SPACE, "text": "raw"}, tool_call_id="a"),
+            ToolCallPart("photon_send_message", '{"space_id": "s2", "text": "streamed"}', tool_call_id="b"),
+            ToolCallPart("other_tool", {}, tool_call_id="c"),
+        ],
+        validated_args={"a": {"space_id": SPACE, "text": "validated", "format": "plain"}},
+    )
+    approvals = inspect_send_approvals(requests)
+    assert [(item.tool_call_id, item.args["text"]) for item in approvals] == [("a", "validated"), ("b", "streamed")]

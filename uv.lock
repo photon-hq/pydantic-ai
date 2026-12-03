@@ -354,6 +354,9 @@ examples = [
     { name = "fastapi" },
     { name = "uvicorn" },
 ]
+fastapi = [
+    { name = "fastapi" },
+]
 sqlite = [
     { name = "pydantic-ai-harness" },
 ]
@@ -373,12 +376,13 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", marker = "extra == 'examples'", specifier = ">=0.115" },
+    { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.115" },
     { name = "photonhq-api", specifier = ">=0.9.0,<1" },
     { name = "pydantic-ai-harness", marker = "extra == 'sqlite'", specifier = ">=0.77,<1" },
     { name = "pydantic-ai-slim", specifier = ">=2.76.0,<3" },
     { name = "uvicorn", marker = "extra == 'examples'", specifier = ">=0.32" },
 ]
-provides-extras = ["sqlite", "examples"]
+provides-extras = ["sqlite", "examples", "fastapi"]
 
 [package.metadata.requires-dev]
 dev = [

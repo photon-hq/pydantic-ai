@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 import respx
@@ -171,7 +172,37 @@ async def test_the_key_never_reaches_messages_or_spans(photon_env: None, photon:
 
 
 def test_a_spec_cannot_carry_the_key(photon_env: None) -> None:
-    with pytest.raises(ValueError, match="PHOTON_API_KEY"):
-        PhotonCapability.from_spec(api_key=API_KEY)
-    capability = PhotonCapability.from_spec(include_tools=["get_message"], approval_policy=False)
-    assert capability.include_tools == ("get_message",)
+    spec = {"model": "test", "capabilities": [{"PhotonCapability": {"api_key": API_KEY}}]}
+    with pytest.raises(ValueError, match="api_key"):
+        Agent.from_spec(spec, custom_capability_types=[PhotonCapability])
+
+
+async def test_a_spec_round_trip_runs_the_tools(photon_env: None, photon: respx.MockRouter) -> None:
+    photon.get(api_url("/messages/pho_msg_1")).respond(json=message_json())
+    spec = {
+        "model": "test",
+        "capabilities": [{"PhotonCapability": {"include_tools": ["get_message"], "tool_prefix": "photon"}}],
+    }
+    agent = Agent.from_spec(spec, custom_capability_types=[PhotonCapability])
+    calls = (("photon_get_message", {"message_id": "pho_msg_1"}),)
+    with agent.override(model=scripted(*calls)):
+        result = await agent.run("check it")
+    assert result.output == "done"
+    returned: list[Any] = [p.content for m in result.all_messages() for p in m.parts if p.part_kind == "tool-return"]
+    assert returned[0]["status"] == "accepted"
+
+
+async def test_deferred_loading_hides_the_tools_until_loaded(photon_env: None) -> None:
+    seen: list[set[str]] = []
+
+    def respond(messages: Any, info: Any) -> Any:
+        seen.append({tool.name for tool in info.function_tools})
+        return scripted().function(messages, info)  # type: ignore[misc]
+
+    from pydantic_ai.models.function import FunctionModel
+
+    agent = Agent(
+        FunctionModel(respond), capabilities=[PhotonCapability(defer_loading=True, description="Text people")]
+    )
+    await agent.run("hi")
+    assert "send_message" not in seen[0]
