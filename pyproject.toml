@@ -1,0 +1,72 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pydantic-ai-photon"
+version = "0.1.0"
+description = "Photon messaging for Pydantic AI agents: iMessage, SMS, WhatsApp, email and Telegram tools with human approval before sending."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "Photon" }]
+keywords = ["pydantic-ai", "photon", "imessage", "sms", "whatsapp", "telegram", "agents"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+]
+dependencies = [
+  "pydantic-ai-slim>=2.76.0,<3",
+  "photonhq-api>=0.9.0,<1",
+]
+
+[project.urls]
+Repository = "https://github.com/photon-hq/pydantic-ai"
+Documentation = "https://photon.codes/docs"
+
+[dependency-groups]
+dev = [
+  "opentelemetry-sdk>=1.30",
+  "pyright==1.1.414",
+  "pytest==9.2.0",
+  "pytest-asyncio==1.5.0",
+  "respx==0.23.1",
+  "ruff==0.17.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pydantic_ai_photon"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/pydantic_ai_photon", "tests", "README.md", "LICENSE"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "strict"
+# Photon API results are JSON dicts; unknown-type reports on them add noise without catching bugs.
+reportUnknownMemberType = false
+reportUnknownVariableType = false
+reportUnknownArgumentType = false
+venvPath = "."
+venv = ".venv"
