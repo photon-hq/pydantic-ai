@@ -17,6 +17,8 @@ export PHOTON_PROJECT_ID=pho_prj_...
 export PHOTON_API_KEY=pho_sk_...
 ```
 
+The key needs the `project:read` and `project:write` permissions. `platforms:read` is optional: with it, lines the project has released are not picked as senders.
+
 Then add the capability to an agent:
 
 ```python
@@ -41,7 +43,10 @@ if isinstance(result.output, DeferredToolRequests):
 ```
 
 > [!NOTE]
-> A shared line (iMessage or WhatsApp) cannot start a conversation: it can only message people who have messaged it first. Opening a conversation with anyone else fails with `SPACE_REQUIRES_OWNED_AGENT`. On a shared line, text the line from your phone before running the example, and ask the agent to text that same number; on a dedicated line it works as is.
+> A shared line (iMessage or WhatsApp) can only message people who have messaged it first. On a shared line, text the line from your phone before running the example, and ask the agent to text that same number; on a dedicated line it works as is. Two errors come from this rule:
+>
+> - `SPACE_REQUIRES_OWNED_AGENT`: opening a conversation with someone who has not written to the line.
+> - `SHARED_LINE_INBOUND_REQUIRED`: sending into an existing conversation whose person has not texted the line since their number was added. Removing and re-adding a number in the dashboard resets this, so they have to text the line again.
 >
 > When the project has more than one line on a platform, set `agent_user_id` (or `PHOTON_AGENT_USER_ID`) to the line that should start conversations; otherwise opening one fails with `SENDER_UNRESOLVED`.
 
@@ -70,6 +75,12 @@ if isinstance(result.output, DeferredToolRequests):
 | `get_user`, `get_space`, `list_spaces` | off | Lookups. Turn them on with `include_tools` or `all_tools=True`. |
 
 Every tool you turn on adds to each request's input tokens and to response time, so turn on only what the agent needs.
+
+`list_messages` can read every conversation in the project. For an agent that talks to end users, consider `exclude_tools=["list_messages"]`, so one person cannot get it to read another's messages.
+
+Handles are what each platform identifies people by: an E.164 phone number for iMessage, SMS and WhatsApp, an email address for email, and for Telegram the user's numeric ID, not their @username.
+
+When a tool fails, the model sees the error code, a hint, and the Photon request ID, which finds the request in the dashboard's API Activities.
 
 The package picks the line that sends, orders iMessage participants, adds idempotency keys, and turns Photon's errors into either a retry with a hint the model can act on, or a failure it should not retry. Authentication failures, server errors, and network errors stop the run.
 
