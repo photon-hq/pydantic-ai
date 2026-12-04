@@ -50,8 +50,9 @@ def photon_router(
     - ``POST {webhook_path}``: verifies the delivery (401 for a bad signature, 400 for an unusable
       event), records it, and answers 204.
     - ``GET {approvals_path}/{space_id}``: the sends waiting for approval in a conversation.
-    - ``POST {approvals_path}/{space_id}``: decisions keyed by ``tool_call_id``; 409 when a newer
-      message already superseded them.
+    - ``POST {approvals_path}/{space_id}``: decisions keyed by ``tool_call_id``, one for every waiting
+      send (400 otherwise). When a newer message already cancelled them it answers 404 "Nothing is
+      waiting for approval.", or 409 if other sends now wait under different IDs.
 
     Put the approval routes behind your own authentication, or pass ``approvals_path=None`` to
     leave them out.
