@@ -501,7 +501,9 @@ class InboundProcessor(Generic[AgentDepsT]):
         try:
             await self.client.send(
                 space_id,
-                MessageContent.prepare(text),
+                # Models write Markdown; sent as plain text, iMessage showed literal **bold**. Photon renders
+                # Markdown where the platform supports it, as send_message's format option does.
+                MessageContent.prepare(text, format="markdown"),
                 idempotency_key=event_key(event_id, "reply"),
                 sender_id=sender_id,
             )

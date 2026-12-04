@@ -230,6 +230,7 @@ async def test_a_message_gets_the_final_text_as_a_reply(
     )
     body = json.loads(send.calls.last.request.content)
     assert body["content"]["text"] == "hello back" and body["senderId"] == LINE
+    assert body["content"]["format"] == "markdown"
     assert send.calls.last.request.headers["idempotency-key"] == "evt_1.reply"
 
 
