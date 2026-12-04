@@ -144,16 +144,18 @@ What `InboundProcessor` does:
 - Waits until a conversation has been quiet for 5 seconds (at most 10) and answers its messages together, so a photo and its caption, or text and the link iMessage splits off it, get one reply.
 - Runs one turn per conversation at a time, and keeps each conversation in the same SQLite file, keyed by its space ID.
 - Answers text, attachments, and groups; read receipts, typing updates, and the line's own messages start no run. JPEG, PNG, WebP, and GIF images reach the model; other files arrive as a short note.
-  Photos an iPhone takes are HEIC by default, which this version does not convert: the model gets a note instead of the photo until Photon converts them server-side (ENG-6345). Setting the iPhone camera to Most Compatible sends JPEG.
-- Sends the run's final text back when the agent did not reply with `send_message` itself, and only if the capability's `approval_policy` lets a plain-text reply in that conversation go out without approval (for example `allow_inbound_space_replies()`). With approval on for every send, the final text is not sent: the agent has to reply with `send_message`, which waits for approval.
-- When a send is waiting for approval and the person writes again, denies the waiting send and answers the new message.
+  Most photos taken on an iPhone are HEIC, which this version does not convert, so the agent does not see them: it gets a short note instead, until Photon converts them server-side. Asking the person to re-send the photo as JPEG rarely works; iOS chooses the format itself (the Camera's Most Compatible setting sends JPEG).
+- Reads a caption whether it arrives as its own message (iMessage) or on the photo itself (Telegram).
+- Sends the run's final text back, as Markdown, when the agent did not reply with `send_message` itself, and only if the capability's `approval_policy` lets a plain-text reply in that conversation go out without approval (for example `allow_inbound_space_replies()`). With approval on for every send, the final text is not sent: the agent has to reply with `send_message`, which waits for approval.
+- When a send is waiting for approval and the person writes again, cancels the waiting send and answers the new message.
+- Logs one line per turn with what happened: replied, automatic reply sent or skipped, or waiting for approval.
 
 Pending sends can be listed with `await inbound.pending_approvals(space_id)` and decided with `await inbound.resolve_approvals(space_id, pending.build_results(...))`.
 
 Limits of this version:
 
 - One process per database: the per-conversation lock is in memory.
-- Save the signing secret before you enable the webhook destination. Photon does not retry a 401 or 400, so deliveries that fail verification are lost.
+- Save the signing secret before you enable the webhook destination. With a wrong secret, `parse_webhook` rejects deliveries with 401, which Photon does not retry, so they are lost. With no secret configured at all, `parse_webhook` raises `ValueError` and the route answers 500, which Photon retries.
 - After a crash, a message the model sent with `send_message` can go out again if the model words it differently on the rerun. The automatic reply cannot repeat.
 
 ### Delivery failures
@@ -165,6 +167,7 @@ For the automatic reply, `InboundProcessor` reads the message back once, `reply_
 ```python
 async def reply_failed(event, message):
     print("reply failed", message["id"], message.get("failure"))
+
 
 inbound = InboundProcessor(agent, client=client, database="app.db", on_reply_failed=reply_failed)
 ```
