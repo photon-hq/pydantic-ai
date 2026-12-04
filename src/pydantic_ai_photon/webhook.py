@@ -458,13 +458,17 @@ class InboundProcessor(Generic[AgentDepsT]):
         with reply_context(context):
             result = await self.agent.run(prompt, conversation=prior, deferred_tool_results=deferred, deps=self.deps)
         await self.store.save(result)
-        await self._send_reply(
+        outcome = await self._send_reply(
             space_id,
             last_event.id,
             latest.agent_user_id,
             result,
             replied=context.replied,
             allowed=context.auto_reply_allowed,
+        )
+        cancelled = f"; cancelled {len(pending.approvals)} send(s) waiting for approval" if deferred and pending else ""
+        logger.info(
+            "Photon: turn in %s for events %s: %s%s", space_id, [event.id for event in events], outcome, cancelled
         )
 
     async def _send_reply(
@@ -476,12 +480,15 @@ class InboundProcessor(Generic[AgentDepsT]):
         *,
         replied: bool,
         allowed: bool | None,
-    ) -> None:
-        if replied or isinstance(result.output, DeferredToolRequests):
-            return
+    ) -> str:
+        """Send the run's final text back when the agent did not reply itself. Returns what happened, for the log."""
+        if replied:
+            return "the agent replied with send_message"
+        if isinstance(result.output, DeferredToolRequests):
+            return "waiting for approval"
         text = result.output if isinstance(result.output, str) else None
         if text is None or not text.strip():
-            return
+            return "no reply (empty final text)"
         if allowed is not True:
             # The final text is a send too. Without PhotonCapability's approval policy allowing it, the agent has
             # to reply with send_message, which goes through approval.
@@ -490,7 +497,7 @@ class InboundProcessor(Generic[AgentDepsT]):
                 space_id,
                 "" if allowed is False else " (no PhotonCapability decided it)",
             )
-            return
+            return "automatic reply skipped by the approval policy"
         try:
             await self.client.send(
                 space_id,
@@ -501,6 +508,8 @@ class InboundProcessor(Generic[AgentDepsT]):
         except PhotonToolError as error:
             if error.code != "IDEMPOTENCY_KEY_REUSED":
                 raise
+            return "automatic reply already sent before"
+        return "automatic reply sent"
 
     async def _prompt(self, messages: Sequence[PhotonMessage]) -> list[UserContent]:
         latest = messages[-1]

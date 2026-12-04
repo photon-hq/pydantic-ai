@@ -626,3 +626,17 @@ async def test_without_the_capability_the_final_text_is_not_sent(
         await inbound.submit(event())
         await settle(inbound)
     assert not send.called
+
+
+async def test_each_turn_is_logged_with_its_outcome(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    caplog.set_level(logging.INFO, logger="pydantic_ai_photon.webhook")
+    async with processor(make_agent(fixed, Brain()), fixed, database) as inbound:
+        await inbound.submit(event("hello", event_id="evt_log"))
+        await settle(inbound)
+    lines = [record.getMessage() for record in caplog.records if "turn in" in record.getMessage()]
+    assert lines == [f"Photon: turn in {SPACE} for events ['evt_log']: automatic reply sent"]
