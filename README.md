@@ -156,6 +156,21 @@ Limits of this version:
 - Save the signing secret before you enable the webhook destination. Photon does not retry a 401 or 400, so deliveries that fail verification are lost.
 - After a crash, a message the model sent with `send_message` can go out again if the model words it differently on the rerun. The automatic reply cannot repeat.
 
+### Delivery failures
+
+Photon can accept a message and fail it a few seconds later, for example with `message_submission_unknown`: "Photon could not confirm whether the message was sent". The send call has already returned by then, so nothing in the run sees it.
+
+For the automatic reply, `InboundProcessor` reads the message back once, `reply_check_after` seconds after sending it (5 by default; `None` turns it off). If it failed, it logs a warning and calls `on_reply_failed(event, message)`, where you can alert someone or retry:
+
+```python
+async def reply_failed(event, message):
+    print("reply failed", message["id"], message.get("failure"))
+
+inbound = InboundProcessor(agent, client=client, database="app.db", on_reply_failed=reply_failed)
+```
+
+For messages the agent sends with `send_message`, check them with `get_message`, or subscribe your webhook destination to Photon's message failure events.
+
 ## Options
 
 ```python

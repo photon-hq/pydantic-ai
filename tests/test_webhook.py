@@ -213,6 +213,7 @@ def database(tmp_path: Path) -> Path:
 
 def processor(agent: Agent[Any, Any], client: PhotonClient, database: Path, **options: Any) -> InboundProcessor[Any]:
     options.setdefault("batch_window", 0.02)
+    options.setdefault("reply_check_after", None)
     options.setdefault("batch_max_wait", 0.5)
     return InboundProcessor(agent, client=client, database=database, **options)
 
@@ -641,3 +642,78 @@ async def test_each_turn_is_logged_with_its_outcome(
         await settle(inbound)
     lines = [record.getMessage() for record in caplog.records if "turn in" in record.getMessage()]
     assert lines == [f"Photon: turn in {SPACE} for events ['evt_log']: automatic reply sent"]
+
+
+async def settle_checks(inbound: InboundProcessor[Any]) -> None:
+    for _ in range(500):
+        if not inbound._reply_checks:  # pyright: ignore[reportPrivateUsage]
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the delivery check did not finish")
+
+
+@pytest.mark.parametrize(("status", "reported"), [("failed", True), ("delivered", False)])
+async def test_a_failed_automatic_reply_is_reported(
+    photon: respx.MockRouter,
+    fixed: PhotonClient,
+    database: Path,
+    caplog: pytest.LogCaptureFixture,
+    status: str,
+    reported: bool,
+) -> None:
+    photon.post(api_url("/messages")).respond(202, json=message_json("pho_msg_reply"))
+    read_back = {**message_json("pho_msg_reply"), "status": status}
+    if status == "failed":
+        read_back["failure"] = {"code": "message_submission_unknown", "message": "Could not confirm."}
+    check = photon.get(api_url("/messages/pho_msg_reply")).respond(json=read_back)
+    calls: list[tuple[str, str]] = []
+
+    async def on_reply_failed(event: PhotonWebhookEvent, message: dict[str, Any]) -> None:
+        calls.append((event.id, message["id"]))
+
+    options: dict[str, Any] = {"reply_check_after": 0.01, "on_reply_failed": on_reply_failed}
+    async with processor(make_agent(fixed, Brain()), fixed, database, **options) as inbound:
+        await inbound.submit(event("hello", event_id="evt_fail"))
+        await settle(inbound)
+        await settle_checks(inbound)
+    assert check.called
+    assert calls == ([("evt_fail", "pho_msg_reply")] if reported else [])
+    warned = [r.getMessage() for r in caplog.records if "failed after it was accepted" in r.getMessage()]
+    assert bool(warned) is reported
+    if reported:
+        assert "message_submission_unknown" in warned[0]
+
+
+async def test_the_delivery_check_can_be_turned_off(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    photon.post(api_url("/messages")).respond(202, json=message_json("pho_msg_reply"))
+    check = photon.get(api_url("/messages/pho_msg_reply")).respond(json=message_json("pho_msg_reply"))
+    async with processor(make_agent(fixed, Brain()), fixed, database, reply_check_after=None) as inbound:
+        await inbound.submit(event("hello"))
+        await settle(inbound)
+        await asyncio.sleep(0.05)
+    assert not check.called
+
+
+async def test_a_broken_check_is_logged_not_raised(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    photon.post(api_url("/messages")).respond(202, json=message_json("pho_msg_reply"))
+    photon.get(api_url("/messages/pho_msg_reply")).mock(return_value=problem(404, "MESSAGE_NOT_FOUND"))
+    async with processor(make_agent(fixed, Brain()), fixed, database, reply_check_after=0.01) as inbound:
+        await inbound.submit(event("hello"))
+        await settle(inbound)
+        await settle_checks(inbound)
+    assert any("could not check delivery" in r.getMessage() for r in caplog.records)
+
+
+async def test_stop_cancels_a_pending_check(photon: respx.MockRouter, fixed: PhotonClient, database: Path) -> None:
+    photon.post(api_url("/messages")).respond(202, json=message_json("pho_msg_reply"))
+    check = photon.get(api_url("/messages/pho_msg_reply")).respond(json=message_json("pho_msg_reply"))
+    inbound = processor(make_agent(fixed, Brain()), fixed, database, reply_check_after=30)
+    async with inbound:
+        await inbound.submit(event("hello"))
+        await settle(inbound)
+    assert not inbound._reply_checks  # pyright: ignore[reportPrivateUsage]
+    assert not check.called

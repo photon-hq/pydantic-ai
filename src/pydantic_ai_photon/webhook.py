@@ -9,9 +9,10 @@ unfinished.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from os import getenv
@@ -288,6 +289,10 @@ class _Batch:
     timer: asyncio.TimerHandle | None = None
 
 
+ReplyFailedHandler = Callable[["PhotonWebhookEvent", dict[str, Any]], Awaitable[None] | None]
+"""Called with the last event of the turn and the failed message, as ``get_message`` returns it."""
+
+
 class InboundProcessor(Generic[AgentDepsT]):
     """Answer inbound messages with an agent.
 
@@ -308,6 +313,8 @@ class InboundProcessor(Generic[AgentDepsT]):
         deps: AgentDepsT = None,
         batch_window: float = 5.0,
         batch_max_wait: float = 10.0,
+        reply_check_after: float | None = 5.0,
+        on_reply_failed: ReplyFailedHandler | None = None,
     ) -> None:
         """Create a processor.
 
@@ -321,11 +328,17 @@ class InboundProcessor(Generic[AgentDepsT]):
             deps: The dependencies passed to every run.
             batch_window: Seconds without a new message before a conversation's messages are answered.
             batch_max_wait: The most seconds to wait after a conversation's first message.
+            reply_check_after: Seconds after an automatic reply is sent to read it back once and check that it
+                did not fail. Photon can accept a message and fail it afterwards. ``None`` turns the check off.
+            on_reply_failed: Called when that check finds the automatic reply failed, with the last event of the
+                turn and the message. A failure is also logged as a warning.
         """
         if database is None:
             raise ValueError("InboundProcessor needs database= for its event table.")
         if batch_window < 0 or batch_max_wait < batch_window:
             raise ValueError("batch_window must be at least 0 and at most batch_max_wait")
+        if reply_check_after is not None and reply_check_after < 0:
+            raise ValueError("reply_check_after must be at least 0, or None")
         self.agent = agent
         self.client = client or PhotonClient()
         self.deps = deps
@@ -336,6 +349,9 @@ class InboundProcessor(Generic[AgentDepsT]):
         self._batches: dict[str, _Batch] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+        self.reply_check_after = reply_check_after
+        self.on_reply_failed = on_reply_failed
+        self._reply_checks: set[asyncio.Task[None]] = set()
         self._started = False
 
     async def __aenter__(self) -> InboundProcessor[AgentDepsT]:
@@ -379,6 +395,11 @@ class InboundProcessor(Generic[AgentDepsT]):
         self._batches.clear()
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
+        # A delivery check only reads and logs; waiting up to reply_check_after on shutdown is not worth it.
+        for check in self._reply_checks:
+            check.cancel()
+        if self._reply_checks:
+            await asyncio.gather(*self._reply_checks, return_exceptions=True)
         self._started = False
 
     async def submit(self, event: PhotonWebhookEvent) -> bool:
@@ -465,6 +486,7 @@ class InboundProcessor(Generic[AgentDepsT]):
             result,
             replied=context.replied,
             allowed=context.auto_reply_allowed,
+            event=last_event,
         )
         cancelled = f"; cancelled {len(pending.approvals)} send(s) waiting for approval" if deferred and pending else ""
         logger.info(
@@ -480,6 +502,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         *,
         replied: bool,
         allowed: bool | None,
+        event: PhotonWebhookEvent | None = None,
     ) -> str:
         """Send the run's final text back when the agent did not reply itself. Returns what happened, for the log."""
         if replied:
@@ -499,7 +522,7 @@ class InboundProcessor(Generic[AgentDepsT]):
             )
             return "automatic reply skipped by the approval policy"
         try:
-            await self.client.send(
+            sent = await self.client.send(
                 space_id,
                 # Models write Markdown; sent as plain text, iMessage showed literal **bold**. Photon renders
                 # Markdown where the platform supports it, as send_message's format option does.
@@ -511,7 +534,42 @@ class InboundProcessor(Generic[AgentDepsT]):
             if error.code != "IDEMPOTENCY_KEY_REUSED":
                 raise
             return "automatic reply already sent before"
+        message_id = sent.get("id")
+        if self.reply_check_after is not None and isinstance(message_id, str):
+            check = asyncio.create_task(self._check_reply(space_id, message_id, event))
+            self._reply_checks.add(check)
+            check.add_done_callback(self._reply_checks.discard)
         return "automatic reply sent"
+
+    async def _check_reply(self, space_id: str, message_id: str, event: PhotonWebhookEvent | None) -> None:
+        """Read an automatic reply back once and report it if Photon failed it after accepting it.
+
+        Photon can accept a send and fail it a moment later, for example with message_submission_unknown,
+        after the turn has moved on. Never raises: a failed check is only logged.
+        """
+        assert self.reply_check_after is not None
+        await asyncio.sleep(self.reply_check_after)
+        try:
+            message = cast(dict[str, Any], await self.client.request("get_message", path={"messageId": message_id}))
+            if message.get("status") != "failed":
+                return
+            failure = message.get("failure")
+            failure = cast(dict[str, Any], failure) if isinstance(failure, dict) else {}
+            logger.warning(
+                "Photon: automatic reply %s in %s failed after it was accepted: %s %s",
+                message_id,
+                space_id,
+                failure.get("code"),
+                failure.get("message"),
+            )
+            if self.on_reply_failed is not None and event is not None:
+                handled = self.on_reply_failed(event, message)
+                if inspect.isawaitable(handled):
+                    await handled
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Photon: could not check delivery of automatic reply %s in %s", message_id, space_id)
 
     async def _prompt(self, messages: Sequence[PhotonMessage]) -> list[UserContent]:
         latest = messages[-1]
@@ -579,7 +637,9 @@ class InboundProcessor(Generic[AgentDepsT]):
             if not denied_own_space:
                 replied = context.replied if context is not None else _replied_in_run(space_id, result)
                 allowed = context.auto_reply_allowed if context is not None else None
-                await self._send_reply(space_id, event_id, sender_id, result, replied=replied, allowed=allowed)
+                await self._send_reply(
+                    space_id, event_id, sender_id, result, replied=replied, allowed=allowed, event=last_event
+                )
             return result
 
     async def _latest_event(self, space_id: str) -> PhotonWebhookEvent | None:
