@@ -82,6 +82,7 @@ async def test_network_failures_are_transport_errors(photon: respx.MockRouter, c
     with pytest.raises(PhotonToolError) as raised:
         await client.request("get_space", path={"spaceId": SPACE})
     assert raised.value.code == "TRANSPORT_ERROR"
+    assert "ConnectError" in raised.value.message
 
 
 # -- choosing the sender -------------------------------------------------------
@@ -175,3 +176,13 @@ async def test_a_refused_group_gets_a_hint_to_split_it(photon: respx.MockRouter,
     with pytest.raises(PhotonToolError) as raised:
         await client.send(SPACE, MessageContent.prepare("hi", attachments=[file]), idempotency_key="k")
     assert raised.value.hint is not None and "separately" in raised.value.hint
+
+
+async def test_api_errors_name_the_request_id(photon: respx.MockRouter, client: PhotonClient) -> None:
+    response = problem(403, "SHARED_LINE_INBOUND_REQUIRED")
+    response.headers["x-request-id"] = "pho_req_123"
+    photon.get(api_url(f"/spaces/{SPACE}")).mock(return_value=response)
+    with pytest.raises(PhotonToolError) as raised:
+        await client.request("get_space", path={"spaceId": SPACE})
+    assert raised.value.request_id == "pho_req_123"
+    assert str(raised.value).endswith("(request pho_req_123)")

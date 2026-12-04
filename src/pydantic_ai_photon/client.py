@@ -230,7 +230,11 @@ class PhotonClient:
         if isinstance(error, ResponseValidationError):
             return PhotonToolError("RESPONSE_INVALID", self._scrub(str(error)), request_id=error.request_id)
         if isinstance(error, PhotonError):
-            return PhotonToolError("TRANSPORT_ERROR", self._scrub(str(error)), request_id=error.request_id)
+            # The SDK raises "Photon request failed" from the last httpx error; naming its class tells a
+            # timeout or a refused connection apart from a DNS or TLS failure, without echoing the request.
+            cause = error.__cause__
+            detail = f"{error} ({type(cause).__name__})" if cause is not None else str(error)
+            return PhotonToolError("TRANSPORT_ERROR", self._scrub(detail), request_id=error.request_id)
         if isinstance(error, ValidationError):
             return PhotonToolError(
                 "INVALID_INPUT", f"The arguments do not match the Photon API: {error.errors()[0]['msg']}"

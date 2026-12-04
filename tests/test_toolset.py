@@ -110,6 +110,27 @@ async def test_an_approved_send_goes_out_once_with_a_deterministic_key(
     assert send.calls.last.request.headers["idempotency-key"] == first_key
 
 
+async def test_an_edited_approval_tells_the_model_the_text_is_final(
+    photon: respx.MockRouter, fixed: PhotonClient
+) -> None:
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    agent = agent_for(PhotonToolset[None](fixed), SEND)
+    paused = await agent.run("text bob")
+    assert isinstance(paused.output, DeferredToolRequests)
+    plain = await agent.run(
+        conversation=paused.conversation, deferred_tool_results=paused.output.build_results(approvals={"call_0": True})
+    )
+    assert "note" not in tool_results(plain.new_messages())[0].content
+    edited = ToolApproved(override_args={"space_id": SPACE, "text": "hello there"})
+    resumed = await agent.run(
+        conversation=paused.conversation,
+        deferred_tool_results=paused.output.build_results(approvals={"call_0": edited}),
+    )
+    content = tool_results(resumed.new_messages())[0].content
+    assert "approver edited" in content["note"] and "do not send a correction" in content["note"]
+    assert content["sentText"] == "hello there"
+
+
 async def test_an_edited_approval_sends_the_edit_under_a_new_key(photon: respx.MockRouter, fixed: PhotonClient) -> None:
     send = photon.post(api_url("/messages")).respond(202, json=message_json())
     agent = agent_for(PhotonToolset[None](fixed), SEND)
@@ -385,3 +406,13 @@ async def test_inbound_turn_uses_its_line_for_same_platform_spaces_only(
     assert json.loads(create.calls[0].request.content)["participantIds"] == ["pho_usr_line_2", HUMAN]
     assert json.loads(create.calls[1].request.content)["participantIds"] == [HUMAN, "pho_usr_sms_1"]
     assert users.call_count == 1
+
+
+async def test_the_model_sees_the_request_id(photon: respx.MockRouter, fixed: PhotonClient) -> None:
+    response = problem(403, "SHARED_LINE_INBOUND_REQUIRED")
+    response.headers["x-request-id"] = "pho_req_abc"
+    photon.post(api_url("/messages")).mock(return_value=response)
+    result = await agent_for(PhotonToolset[None](fixed, approval_policy=False), SEND).run("x")
+    part = tool_results(result.all_messages())[0]
+    assert outcome(part) == "failed"
+    assert "Photon request ID: pho_req_abc" in str(part.content)

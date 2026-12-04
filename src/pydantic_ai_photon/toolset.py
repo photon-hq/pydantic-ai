@@ -13,6 +13,7 @@ from uuid import uuid4
 from pydantic import Field
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ApprovalRequired, ModelRetry, ToolFailed
+from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.tools import AgentDepsT, ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.toolsets.abstract import ToolsetTool
@@ -113,6 +114,55 @@ def _approval_key(ctx: RunContext[Any], arguments: dict[str, Any]) -> str:
     canonical = json.dumps(to_jsonable_python(arguments), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     seed = f"{ctx.conversation_id or ''}:{ctx.tool_call_id or ''}:{canonical}"
     return "approval-" + hashlib.sha256(seed.encode()).hexdigest()[:32]
+
+
+_SEND_DEFAULTS: dict[str, Any] = {
+    "text": None,
+    "attachments": None,
+    "format": "plain",
+    "parent_message_id": None,
+    "email": None,
+    "telegram": None,
+}
+
+APPROVER_EDITED_NOTE = (
+    "The approver edited this message before approving it. What was sent is final: "
+    "do not send a correction or the original text."
+)
+
+
+def _without_nones(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _without_nones(item) for key, item in value.items() if item is not None}  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(value, list):
+        return [_without_nones(item) for item in value]  # pyright: ignore[reportUnknownVariableType]
+    return value
+
+
+def _edited_by_approver(ctx: RunContext[Any], arguments: dict[str, Any]) -> bool:
+    """Whether the approved call runs with arguments other than the ones the model proposed.
+
+    An approver's ``ToolApproved(override_args=...)`` replaces the arguments the tool receives, while the
+    model's own ``ToolCallPart`` stays in the history, so comparing the two tells an edited approval apart.
+    """
+    original: dict[str, Any] | None = None
+    for message in reversed(ctx.messages):
+        if not isinstance(message, ModelResponse):
+            continue
+        for part in message.parts:
+            if isinstance(part, ToolCallPart) and part.tool_call_id == ctx.tool_call_id:
+                try:
+                    original = part.args_as_dict()
+                except ValueError:
+                    return False
+                break
+        if original is not None:
+            break
+    if original is None:
+        return False
+    proposed = _without_nones(to_jsonable_python({**_SEND_DEFAULTS, **original}))
+    received = _without_nones(to_jsonable_python(arguments))
+    return proposed != received
 
 
 class PhotonToolset(FunctionToolset[AgentDepsT]):
@@ -251,6 +301,8 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             return error
         hint = self._hint(tool, error)
         message = f"{error.code}: {error.message}" + (f"\n{hint}" if hint else "")
+        if error.request_id:
+            message += f"\nPhoton request ID: {error.request_id}"
         return ModelRetry(message) if retry else ToolFailed(message)
 
     # -- tools -------------------------------------------------------------------
@@ -368,16 +420,16 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         )
         reply = current_reply(space_id, client.project_id)
         claim = None
+        arguments = {
+            "space_id": space_id,
+            "text": text,
+            "attachments": attachments,
+            "format": format,
+            "parent_message_id": parent_message_id,
+            "email": email,
+            "telegram": telegram,
+        }
         if ctx.tool_call_approved:
-            arguments = {
-                "space_id": space_id,
-                "text": text,
-                "attachments": attachments,
-                "format": format,
-                "parent_message_id": parent_message_id,
-                "email": email,
-                "telegram": telegram,
-            }
             key = _approval_key(ctx, arguments)
         elif reply is not None:
             claim = reply.claim_key(content.signature_payload())
@@ -403,7 +455,12 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             raise
         if reply is not None:
             reply.replied = True
-        return summarize_sent(sent)
+        result = summarize_sent(sent)
+        if ctx.tool_call_approved and _edited_by_approver(ctx, arguments):
+            result["note"] = APPROVER_EDITED_NOTE
+            if text:
+                result["sentText"] = text
+        return result
 
     async def get_message(self, message_id: str) -> MessageDetail:
         """Read one message, including its delivery status and failure reason.

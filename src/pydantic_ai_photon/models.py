@@ -97,6 +97,7 @@ class SentMessageSummary(TypedDict):
     failure: NotRequired[dict[str, Any]]
     createdAt: NotRequired[str]
     note: NotRequired[str]
+    sentText: NotRequired[str]
 
 
 class MessageDetail(TypedDict):
@@ -135,7 +136,7 @@ class PhotonToolError(Exception):
         status: int | None = None,
         request_id: str | None = None,
     ) -> None:
-        super().__init__(f"{code}: {message}")
+        super().__init__(f"{code}: {message}" + (f" (request {request_id})" if request_id else ""))
         self.code = code
         self.message = message
         self.hint = hint
