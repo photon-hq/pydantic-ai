@@ -17,6 +17,7 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import AgentDepsT
 from pydantic_ai.toolsets import AbstractToolset
 
+from pydantic_ai_photon._reply import active_reply
 from pydantic_ai_photon.approval import ApprovalPolicy
 from pydantic_ai_photon.client import PhotonClient
 from pydantic_ai_photon.models import ToolName
@@ -154,16 +155,28 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
 
     async def wrap_run(self, ctx: RunContext[AgentDepsT], *, handler: WrapRunHandler) -> AgentRunResult[Any]:
         if self.client is not None:
-            return await handler()
+            return self._decide_auto_reply(ctx, await handler(), self.client.project_id)
         client = PhotonClient(
             self.project_id, api_key=self.api_key, agent_user_id=self.agent_user_id, base_url=self.base_url
         )
         token = run_client.set(client)
         try:
-            return await handler()
+            return self._decide_auto_reply(ctx, await handler(), client.project_id)
         finally:
             run_client.reset(token)
             await client.aclose()
+
+    def _decide_auto_reply(
+        self, ctx: RunContext[AgentDepsT], result: AgentRunResult[Any], project_id: str
+    ) -> AgentRunResult[Any]:
+        """Record whether InboundProcessor may send the run's final text without approval.
+
+        The automatic reply is a send like any other, so the same approval policy decides it.
+        """
+        context = active_reply(project_id)
+        if context is not None and isinstance(result.output, str):
+            context.auto_reply_allowed = self._toolset.plain_reply_allowed(ctx, context.space_id, result.output)
+        return result
 
 
 Photon = PhotonCapability

@@ -564,3 +564,33 @@ async def test_a_stale_revision_is_not_rerun_and_not_answered(
     assert len(brain.prompts) == 1
     assert not send.called
     assert await EventLog(database).pending() == []
+
+
+@pytest.mark.parametrize(("policy", "sent"), [(True, False), (False, True)], ids=["approval-on", "approval-off"])
+async def test_the_final_text_follows_the_approval_policy(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path, policy: bool, sent: bool
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    async with processor(make_agent(fixed, Brain(), approval_policy=policy), fixed, database) as inbound:
+        await inbound.submit(event("Say hi to me."))
+        await settle(inbound)
+    assert send.called is sent
+    assert await EventLog(database).pending() == []
+
+
+async def test_without_the_capability_the_final_text_is_not_sent(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    from pydantic_ai_photon import PhotonToolset
+
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    agent = Agent[None, str | DeferredToolRequests](
+        FunctionModel(Brain()),
+        deps_type=type(None),
+        toolsets=[PhotonToolset[None](fixed, approval_policy=False)],
+        output_type=[str, DeferredToolRequests],
+    )
+    async with processor(agent, fixed, database) as inbound:
+        await inbound.submit(event())
+        await settle(inbound)
+    assert not send.called

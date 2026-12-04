@@ -435,7 +435,14 @@ class InboundProcessor(Generic[AgentDepsT]):
         with reply_context(context):
             result = await self.agent.run(prompt, conversation=prior, deferred_tool_results=deferred, deps=self.deps)
         await self.store.save(result)
-        await self._send_reply(space_id, last_event.id, latest.agent_user_id, result, replied=context.replied)
+        await self._send_reply(
+            space_id,
+            last_event.id,
+            latest.agent_user_id,
+            result,
+            replied=context.replied,
+            allowed=context.auto_reply_allowed,
+        )
 
     async def _send_reply(
         self,
@@ -445,11 +452,21 @@ class InboundProcessor(Generic[AgentDepsT]):
         result: AgentRunResult[Any],
         *,
         replied: bool,
+        allowed: bool | None,
     ) -> None:
         if replied or isinstance(result.output, DeferredToolRequests):
             return
         text = result.output if isinstance(result.output, str) else None
         if text is None or not text.strip():
+            return
+        if allowed is not True:
+            # The final text is a send too. Without PhotonCapability's approval policy allowing it, the agent has
+            # to reply with send_message, which goes through approval.
+            logger.warning(
+                "Photon: not sending the final text in %s automatically: the approval policy did not allow it%s",
+                space_id,
+                "" if allowed is False else " (no PhotonCapability decided it)",
+            )
             return
         try:
             await self.client.send(
@@ -527,7 +544,8 @@ class InboundProcessor(Generic[AgentDepsT]):
             await self.store.save(result)
             if not denied_own_space:
                 replied = context.replied if context is not None else _replied_in_run(space_id, result)
-                await self._send_reply(space_id, event_id, sender_id, result, replied=replied)
+                allowed = context.auto_reply_allowed if context is not None else None
+                await self._send_reply(space_id, event_id, sender_id, result, replied=replied, allowed=allowed)
             return result
 
     async def _latest_event(self, space_id: str) -> PhotonWebhookEvent | None:

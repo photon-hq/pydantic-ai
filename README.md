@@ -145,7 +145,7 @@ What `InboundProcessor` does:
 - Runs one turn per conversation at a time, and keeps each conversation in the same SQLite file, keyed by its space ID.
 - Answers text, attachments, and groups; read receipts, typing updates, and the line's own messages start no run. JPEG, PNG, WebP, and GIF images reach the model; other files arrive as a short note.
   Photos an iPhone takes are HEIC by default, which this version does not convert: the model gets a note instead of the photo until Photon converts them server-side (ENG-6345). Setting the iPhone camera to Most Compatible sends JPEG.
-- Sends the run's final text back when the agent did not reply with `send_message` itself.
+- Sends the run's final text back when the agent did not reply with `send_message` itself, and only if the capability's `approval_policy` lets a plain-text reply in that conversation go out without approval (for example `allow_inbound_space_replies()`). With approval on for every send, the final text is not sent: the agent has to reply with `send_message`, which waits for approval.
 - When a send is waiting for approval and the person writes again, denies the waiting send and answers the new message.
 
 Pending sends can be listed with `await inbound.pending_approvals(space_id)` and decided with `await inbound.resolve_approvals(space_id, pending.build_results(...))`.
