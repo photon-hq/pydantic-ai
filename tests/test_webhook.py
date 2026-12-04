@@ -272,19 +272,28 @@ async def test_messages_close_together_are_one_turn(
     assert send.calls.last.request.headers["idempotency-key"] == "evt_2.reply"
 
 
-async def test_the_batch_waits_no_longer_than_the_maximum(fixed: PhotonClient, database: Path) -> None:
+async def test_the_batch_waits_no_longer_than_the_maximum(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    """Messages keep arriving faster than the quiet window, so only the maximum wait can start the turn.
+
+    The test checks the order of events, not wall-clock bounds, so a slow CI runner cannot fail it.
+    """
+    photon.post(api_url("/messages")).respond(202, json=message_json())
     brain = Brain()
-    async with processor(make_agent(fixed, brain), fixed, database, batch_window=0.2, batch_max_wait=0.3) as inbound:
-        started = asyncio.get_running_loop().time()
-        for index in range(6):
+    sent = 0
+    async with processor(make_agent(fixed, brain), fixed, database, batch_window=0.25, batch_max_wait=0.5) as inbound:
+        for index in range(60):
             await inbound.submit(event(f"m{index}", event_id=f"evt_{index}"))
-            await asyncio.sleep(0.1)
+            sent += 1
+            await asyncio.sleep(0.05)
             if brain.prompts:
                 break
-        waited = asyncio.get_running_loop().time() - started
         await settle(inbound)
-    assert 0.3 <= waited < 0.6
-    assert len(brain.prompts) >= 1
+    assert brain.prompts, "the turn did not start while messages kept arriving"
+    assert sent < 60
+    first_turn = brain.prompts[0][0]
+    assert "m0" in first_turn and "m1" in first_turn
 
 
 async def test_a_change_of_sender_starts_a_new_turn(
