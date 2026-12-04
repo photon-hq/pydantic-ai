@@ -116,6 +116,28 @@ def test_a_body_that_is_not_json_is_a_payload_error() -> None:
         parse_webhook(b"nope", signed(b"nope"), secret=WEBHOOK_SECRET)
 
 
+def test_a_telegram_caption_is_part_of_the_text() -> None:
+    content = {
+        "type": "attachment",
+        "attachmentId": "pho_att_1",
+        "metadata": {"caption": {"text": "What number did I ask you to remember?"}},
+    }
+    event = PhotonWebhookEvent.from_payload(event_json(content=content))
+    assert event.message is not None
+    assert event.message.text() == "What number did I ask you to remember?"
+    assert event.message.attachment_ids() == ["pho_att_1"]
+
+
+def test_a_caption_inside_a_group_is_kept() -> None:
+    content = {
+        "type": "group",
+        "parts": [{"type": "attachment", "attachmentId": "pho_att_1", "metadata": {"caption": "look at this"}}],
+    }
+    event = PhotonWebhookEvent.from_payload(event_json(content=content))
+    assert event.message is not None
+    assert event.message.text() == "look at this"
+
+
 def test_groups_are_taken_apart() -> None:
     content = {
         "type": "group",
@@ -396,7 +418,8 @@ async def test_a_new_message_supersedes_a_pending_approval(
         for part in message.parts
         if isinstance(part, ToolReturnPart) and part.tool_name == "send_message"
     ]
-    assert denial and "Superseded" in str(denial[0].content)
+    assert denial and "cancelled" in str(denial[0].content)
+    assert "Do not send it again" in str(denial[0].content)
     assert json.loads(send.calls.last.request.content)["content"]["text"] == "hello back"
 
 

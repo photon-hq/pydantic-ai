@@ -48,7 +48,14 @@ logger = logging.getLogger(__name__)
 SUPPORTED_API_VERSIONS = frozenset({"2026-07-01"})
 """The webhook API versions this package reads. A destination's version is fixed when it is created."""
 
-SUPERSEDED = "Superseded by a newer inbound message from the user."
+SUPERSEDED = (
+    "The user sent a newer message before this send was approved, so it was cancelled. "
+    "Do not send it again unless the user asks again; answer their newest message."
+)
+"""Why a send waiting for approval is denied when the same person writes again.
+
+Worded as a cancellation by the user: a model reading a softer "superseded" re-queued the same send.
+"""
 
 _ANSWERED_CONTENT = frozenset({"text", "attachment", "group"})
 _MODEL_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
@@ -91,6 +98,16 @@ def _parts(content: Mapping[str, Any]) -> list[dict[str, Any]]:
         if part.get("type") == "attachment" and not _text(part.get("attachmentId")):
             raise WebhookPayloadError("Missing attachment ID")
     return cast(list[dict[str, Any]], parts)
+
+
+def _caption(part: Mapping[str, Any]) -> str | None:
+    """The caption an attachment carries itself. Telegram sends a photo and its caption as one attachment
+    message with the caption in ``metadata.caption``; iMessage sends the caption as a separate text message."""
+    metadata = part.get("metadata")
+    caption = cast(Mapping[str, Any], metadata).get("caption") if isinstance(metadata, Mapping) else None
+    if isinstance(caption, Mapping):
+        caption = cast(Mapping[str, Any], caption).get("text")
+    return caption if isinstance(caption, str) and caption.strip() else None
 
 
 @dataclass(frozen=True)
@@ -137,7 +154,13 @@ class PhotonMessage:
 
     def text(self) -> str:
         """The text of a text message, or the text parts of a group joined by newlines."""
-        return "\n".join(part["text"] for part in _parts(self.content) if part.get("type") == "text")
+        texts: list[str] = []
+        for part in _parts(self.content):
+            if part.get("type") == "text":
+                texts.append(part["text"])
+            elif part.get("type") == "attachment" and (caption := _caption(part)):
+                texts.append(caption)
+        return "\n".join(texts)
 
     def attachment_ids(self) -> list[str]:
         return [part["attachmentId"] for part in _parts(self.content) if part.get("type") == "attachment"]
