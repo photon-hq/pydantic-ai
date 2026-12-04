@@ -50,6 +50,7 @@ def example_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "PHOTON_WEBHOOK_SECRET": WEBHOOK_SECRET,
         "MODEL": "test",
         "DATABASE": str(tmp_path / "app.db"),
+        "ATTACHMENT_DIR": str(tmp_path / "files"),
     }.items():
         monkeypatch.setenv(name, value)
 

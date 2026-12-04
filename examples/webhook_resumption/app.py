@@ -5,9 +5,11 @@ See README.md in this directory for setup and local testing with a tunnel.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -29,11 +31,19 @@ from pydantic_ai_photon import (
     parse_webhook,
 )
 
+# One line per turn: what came in and whether the agent replied, sent automatically, or is waiting for approval.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+# Files the agent may send. Sending one waits for approval, which makes "send me <file>" an easy way to
+# see approval on a shared line, where the agent can only reach conversations that already exist.
+files = Path(os.environ.get("ATTACHMENT_DIR", Path(__file__).parent / "files"))
+files.mkdir(parents=True, exist_ok=True)
+
 client = PhotonClient()
 agent = Agent(
     os.environ.get("MODEL", "openai:gpt-5"),
     instructions="You are a friendly assistant answering people who text you. Keep replies short.",
-    capabilities=[PhotonCapability(client=client, approval_policy=allow_inbound_space_replies())],
+    capabilities=[PhotonCapability(client=client, approval_policy=allow_inbound_space_replies(), attachment_dir=files)],
     output_type=[str, DeferredToolRequests],
 )
 inbound = InboundProcessor(agent, client=client, database=os.environ.get("DATABASE", "app.db"))

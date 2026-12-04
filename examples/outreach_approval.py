@@ -4,8 +4,11 @@
     export MODEL=openai:gpt-5 OPENAI_API_KEY=...   # any Pydantic AI model string
     python examples/outreach_approval.py "Text +14155550100 on iMessage that their order is ready."
 
-On a shared iMessage line, the person has to message the line first; a send to anyone else fails
-with SHARED_LINE_INBOUND_REQUIRED. On a dedicated line the example works as is.
+On a shared line, the person has to message the line first. Opening a conversation with someone
+who has not fails with SPACE_REQUIRES_OWNED_AGENT; sending into a conversation whose person has not
+texted the line since their number was (re-)added fails with SHARED_LINE_INBOUND_REQUIRED. On a
+dedicated line the example works as is. Failed tool calls are printed with their error code and
+Photon request ID, which finds them in the dashboard's API Activities.
 """
 
 from __future__ import annotations
@@ -52,6 +55,11 @@ async def main(task: str) -> None:
                 deferred_tool_results=requests.build_results(approvals=decisions),
             )
         print("\nAgent:", result.output)
+
+        for message in result.all_messages():
+            for part in message.parts:
+                if part.part_kind == "tool-return" and part.outcome in ("failed", "retried"):
+                    print(f"\n{part.tool_name} {part.outcome}: {part.content}")
 
         sent = [
             part.content
