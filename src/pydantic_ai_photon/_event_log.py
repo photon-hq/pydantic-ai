@@ -18,16 +18,26 @@ from typing import Any, TypeVar
 
 T = TypeVar("T")
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS photon_events (
-    event_id TEXT PRIMARY KEY,
-    space_id TEXT NOT NULL,
-    payload TEXT NOT NULL,
-    status TEXT NOT NULL,
-    received_at REAL NOT NULL,
-    finished_at REAL
+_SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS photon_events (
+        event_id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL,
+        received_at REAL NOT NULL,
+        finished_at REAL
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_photon_events_space_status_received
+        ON photon_events (space_id, status, received_at DESC)
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_photon_events_pending_received
+        ON photon_events (received_at) WHERE status = 'pending'
+    """,
 )
-"""
 
 
 class EventLog:
@@ -38,11 +48,14 @@ class EventLog:
 
     @contextmanager
     def _connected(self) -> Generator[sqlite3.Connection]:
+        if str(self._database) != ":memory:":
+            self._database.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self._database, timeout=30)
         try:
             with connection:
                 if not self._ready:
-                    connection.execute(_SCHEMA)
+                    for statement in _SCHEMA:
+                        connection.execute(statement)
                     self._ready = True
                 yield connection
         finally:
@@ -89,11 +102,12 @@ class EventLog:
         return await self._run(select)
 
     async def latest_for_space(self, space_id: str) -> dict[str, Any] | None:
-        """The payload of the most recent event recorded for ``space_id``, if any."""
+        """The payload of the most recent completed event for ``space_id``, if any."""
 
         def select(connection: sqlite3.Connection) -> dict[str, Any] | None:
             row = connection.execute(
-                "SELECT payload FROM photon_events WHERE space_id = ? ORDER BY received_at DESC, rowid DESC LIMIT 1",
+                "SELECT payload FROM photon_events "
+                "WHERE space_id = ? AND status = 'done' ORDER BY received_at DESC, rowid DESC LIMIT 1",
                 (space_id,),
             ).fetchone()
             return json.loads(row[0]) if row is not None else None

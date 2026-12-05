@@ -7,6 +7,7 @@ every failure into a ``PhotonToolError`` carrying Photon's error code.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -169,6 +170,7 @@ class PhotonClient:
         self._timeout = timeout
         self._sdk: AsyncPhoton | None = None
         self._agent_users: dict[str, list[dict[str, Any]]] = {}
+        self._agent_user_locks: dict[str, asyncio.Lock] = {}
         self._spaces: _BoundedCache[str, dict[str, Any]] = _BoundedCache()
         self._senders: _BoundedCache[str, str] = _BoundedCache()
 
@@ -223,7 +225,7 @@ class PhotonClient:
             return PhotonToolError(
                 code,
                 self._scrub(message),
-                hint=str(remediation) if remediation else None,
+                hint=self._scrub(str(remediation)) if remediation else None,
                 status=error.status,
                 request_id=error.request_id,
             )
@@ -282,18 +284,30 @@ class PhotonClient:
 
     async def _agent_users_on(self, platform: str, refresh: bool) -> list[dict[str, Any]]:
         """The project's agent users on a platform. Photon cannot filter by kind, so every page is read."""
-        if refresh or platform not in self._agent_users:
+        if not refresh and platform in self._agent_users:
+            return self._agent_users[platform]
+        lock = self._agent_user_locks.setdefault(platform, asyncio.Lock())
+        async with lock:
+            if not refresh and platform in self._agent_users:
+                return self._agent_users[platform]
             agents: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
             query: dict[str, Any] = {"platform": platform, "pageSize": _MAX_PAGE}
+            seen_tokens: set[str] = set()
             while True:
                 page = cast(dict[str, Any], await self.request("list_users", query=query))
-                agents += [user for user in page.get("items", []) if user.get("kind") == "agent"]
+                for user in page.get("items", []):
+                    user_id = user.get("id")
+                    if user.get("kind") == "agent" and isinstance(user_id, str) and user_id not in seen_ids:
+                        seen_ids.add(user_id)
+                        agents.append(user)
                 token = page.get("nextPageToken")
-                if not token:
+                if not token or token in seen_tokens:
                     break
+                seen_tokens.add(token)
                 query = {**query, "pageToken": token}
             self._agent_users[platform] = await self._drop_released(agents)
-        return self._agent_users[platform]
+            return self._agent_users[platform]
 
     async def _drop_released(self, agents: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Drop agent users whose line or email domain the project has released.
@@ -306,13 +320,15 @@ class PhotonClient:
             return agents
         active: set[str] = set()
         query: dict[str, Any] = {"state": "active", "pageSize": _MAX_PAGE}
+        seen_tokens: set[str] = set()
         try:
             while True:
                 page = cast(dict[str, Any], await self.request("platforms.list_resources", query=query))
                 active.update(resource["id"] for resource in page.get("resources", []))
                 token = page.get("nextPageToken")
-                if not token:
+                if not token or token in seen_tokens:
                     break
+                seen_tokens.add(token)
                 query = {**query, "pageToken": token}
         except PhotonToolError as error:
             logger.debug("Photon could not list active resources (%s); keeping all agent users", error.code)
@@ -341,7 +357,7 @@ class PhotonClient:
             if sender is not None:
                 self._senders.put(space_id, sender)
                 return sender
-            if len(in_space) > 1:
+            if refresh and len(in_space) > 1:
                 candidates = in_space
                 break
         ids = ", ".join(user["id"] for user in candidates) or "none"
@@ -367,7 +383,7 @@ class PhotonClient:
             agent_ids = [fixed]
         else:
             agents = await self._agent_users_on(platform, refresh=False)
-            if not agents:
+            if len(agents) != 1:
                 agents = await self._agent_users_on(platform, refresh=True)
             agent_ids = [user["id"] for user in agents]
         if not any(agent_id in participants for agent_id in agent_ids):
