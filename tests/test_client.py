@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from typing import Any
 
 import httpx
 import pytest
@@ -166,6 +168,29 @@ async def test_attachments_upload_with_keys_derived_from_the_send(
         ],
     }
     assert send.calls.last.request.headers["idempotency-key"] == "send-1"
+
+
+async def test_idempotency_keys_are_passed_by_field_name_not_header_alias(
+    photon: respx.MockRouter, make_client: ClientFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = make_client(agent_user_id=LINE)
+    photon.post(api_url("/spaces")).respond(json=space_json())
+    photon.post(api_url("/attachments")).respond(201, json={"id": "pho_att_1"})
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    headers: dict[str, dict[str, str]] = {}
+    build = client._input  # pyright: ignore[reportPrivateUsage]
+
+    def spy(operation: str, parts: Mapping[str, Any]) -> Any:
+        if "headers" in parts:
+            headers[operation] = dict(parts["headers"])
+        return build(operation, parts)
+
+    monkeypatch.setattr(client, "_input", spy)
+    await client.create_or_get_space("imessage", [HUMAN], idempotency_key="space-1")
+    file = PreparedAttachment(b"png", "image/png", "a.png", "ab" * 32)
+    await client.send(SPACE, MessageContent.prepare("hi", attachments=[file]), idempotency_key="send-1")
+    assert set(headers) == {"create_or_get_space", "upload_attachment", "send_message"}
+    assert all(list(sent) == ["idempotency_key"] for sent in headers.values())
 
 
 async def test_a_refused_group_gets_a_hint_to_split_it(photon: respx.MockRouter, make_client: ClientFactory) -> None:
