@@ -7,15 +7,16 @@ where ``True`` means the call needs approval. It is asked only about ``send_mess
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, TypeAlias
 
-from pydantic_ai import RunContext
+from pydantic_ai import DeferredToolRequests, RunContext
 from pydantic_ai.tools import AgentDepsT, ToolDefinition
 
 from pydantic_ai_photon._reply import current_reply
 from pydantic_ai_photon.models import EmailOptions
 
-__all__ = ["ApprovalPolicy", "allow_inbound_space_replies"]
+__all__ = ["ApprovalPolicy", "SendApproval", "allow_inbound_space_replies", "inspect_send_approvals"]
 
 ApprovalPolicy: TypeAlias = Callable[[RunContext[AgentDepsT], ToolDefinition, dict[str, Any]], bool]
 """Returns ``True`` when a ``send_message`` call needs approval."""
@@ -50,3 +51,33 @@ def allow_inbound_space_replies(*, allow_attachments: bool = False) -> ApprovalP
         return bool(tool_args.get("attachments")) and not allow_attachments
 
     return needs_approval
+
+
+@dataclass(frozen=True)
+class SendApproval:
+    """One ``send_message`` call waiting for approval, and the arguments it will run with."""
+
+    tool_call_id: str
+    tool_name: str
+    args: dict[str, Any]
+
+
+def inspect_send_approvals(requests: DeferredToolRequests) -> list[SendApproval]:
+    """The ``send_message`` calls in ``requests``, with what each is about to send.
+
+    Reads the validated arguments, and falls back to the raw tool-call arguments when there are
+    none, as for a run that ``run_stream()`` ended (pydantic/pydantic-ai#13690). Prefixed tool
+    names, such as ``photon_send_message``, are recognized.
+    """
+    approvals: list[SendApproval] = []
+    for call in requests.approvals:
+        if call.tool_name != "send_message" and not call.tool_name.endswith("_send_message"):
+            continue
+        args = requests.validated_args.get(call.tool_call_id)
+        if args is None:
+            try:
+                args = call.args_as_dict()
+            except ValueError:
+                args = {}
+        approvals.append(SendApproval(call.tool_call_id, call.tool_name, dict(args)))
+    return approvals

@@ -150,7 +150,19 @@ What `InboundProcessor` does:
 - When a send is waiting for approval and the person writes again, cancels the waiting send and answers the new message.
 - Logs one line per turn with what happened: replied, automatic reply sent or skipped, or waiting for approval.
 
-Pending sends can be listed with `await inbound.pending_approvals(space_id)` and decided with `await inbound.resolve_approvals(space_id, pending.build_results(...))`.
+Pending sends can be listed with `await inbound.pending_approvals(space_id)` and decided with `await inbound.resolve_approvals(space_id, pending.build_results(...))`. `inspect_send_approvals(pending)` returns what each waiting send is about to send, also for a run that `run_stream()` ended.
+
+With `pip install "pydantic-ai-photon[fastapi]"`, `photon_router(inbound)` gives you the webhook route and the approval routes ready-made:
+
+```python
+from pydantic_ai_photon.fastapi import photon_router
+
+app.include_router(photon_router(inbound))  # POST /webhooks/photon, GET/POST /approvals/{space_id}
+```
+
+Put the approval routes behind your own authentication, or pass `approvals_path=None`.
+
+For long conversations, `InboundProcessor(..., history_limit=50)` loads only the latest 50 messages for each turn; the database keeps them all.
 
 Limits of this version:
 
@@ -205,6 +217,20 @@ client = PhotonClient()
 agent = Agent("openai:gpt-5", capabilities=[PhotonCapability(client=client)], output_type=[str, DeferredToolRequests])
 ...
 await client.aclose()
+```
+
+The capability can also be loaded from an agent spec file. The key is read from `PHOTON_API_KEY` and cannot be written in the spec:
+
+```yaml
+model: openai:gpt-5
+capabilities:
+  - PhotonCapability:
+      include_tools: [create_or_get_user, create_or_get_space, send_message]
+      approval_policy: true
+```
+
+```python
+agent = Agent.from_file("agent.yaml", custom_capability_types=[PhotonCapability])
 ```
 
 `PhotonToolset` can also be used on its own with `Agent(toolsets=[...])`. It asks for approval on sends by default as well.
