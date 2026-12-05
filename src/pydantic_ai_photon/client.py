@@ -389,7 +389,7 @@ class PhotonClient:
             await self.request(
                 "create_or_get_space",
                 body={"platform": platform, "participantIds": participants},
-                headers={"idempotency-key": idempotency_key},
+                headers={"idempotency_key": idempotency_key},
             ),
         )
         self._spaces.put(space["id"], space)
@@ -420,7 +420,7 @@ class PhotonClient:
             attachment = await self.request(
                 "upload_attachment",
                 body=body,
-                headers={"idempotency-key": f"{idempotency_key}.att.{index}.{file.digest[:16]}"},
+                headers={"idempotency_key": f"{idempotency_key}.att.{index}.{file.digest[:16]}"},
             )
             parts.append({"type": "attachment", "attachmentId": attachment["id"]})
         message: dict[str, Any] = {
@@ -432,7 +432,7 @@ class PhotonClient:
         if content.parent_message_id:
             message["parentMessageId"] = content.parent_message_id
         try:
-            sent = await self.request("send_message", body=message, headers={"idempotency-key": idempotency_key})
+            sent = await self.request("send_message", body=message, headers={"idempotency_key": idempotency_key})
         except PhotonToolError as error:
             if error.code == "UNSUPPORTED_CONTENT" and len(parts) > 1:
                 error.hint = (
