@@ -211,3 +211,56 @@ async def test_api_errors_name_the_request_id(photon: respx.MockRouter, client: 
         await client.request("get_space", path={"spaceId": SPACE})
     assert raised.value.request_id == "pho_req_123"
     assert str(raised.value).endswith("(request pho_req_123)")
+
+
+async def test_remediation_hint_is_scrubbed(photon: respx.MockRouter, client: PhotonClient) -> None:
+    photon.get(api_url(f"/spaces/{SPACE}")).mock(
+        return_value=problem(400, "BAD", "bad", remediation=f"Rotate {API_KEY}")
+    )
+    with pytest.raises(PhotonToolError) as raised:
+        await client.request("get_space", path={"spaceId": SPACE})
+    assert raised.value.hint is not None
+    assert API_KEY not in raised.value.hint
+    assert "[REDACTED]" in raised.value.hint
+
+
+async def test_resolve_sender_refreshes_when_cached_space_has_multiple_candidates(
+    photon: respx.MockRouter, client: PhotonClient
+) -> None:
+    photon.get(api_url(f"/spaces/{SPACE}")).respond(json=space_json(participant_ids=("pho_usr_old", LINE, HUMAN)))
+    photon.get(api_url("/users")).mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json=page(
+                    [
+                        user_json("pho_usr_old", kind="agent", resource_id="res_old"),
+                        user_json(LINE, kind="agent", resource_id="res_new"),
+                    ]
+                ),
+            ),
+            httpx.Response(
+                200,
+                json=page(
+                    [
+                        user_json("pho_usr_old", kind="agent", resource_id="res_old"),
+                        user_json(LINE, kind="agent", resource_id="res_new"),
+                    ]
+                ),
+            ),
+        ]
+    )
+    photon.get(api_url("/platforms/resources")).mock(
+        side_effect=[
+            httpx.Response(200, json={"resources": [{"id": "res_old"}, {"id": "res_new"}]}),
+            httpx.Response(200, json={"resources": [{"id": "res_new"}]}),
+        ]
+    )
+    assert await client.resolve_sender(SPACE) == LINE
+
+
+async def test_pagination_stops_on_repeated_page_token(photon: respx.MockRouter, client: PhotonClient) -> None:
+    users = photon.get(api_url("/users")).respond(json=page([user_json(LINE, kind="agent")], next_page_token="loop"))
+    photon.get(api_url(f"/spaces/{SPACE}")).respond(json=space_json())
+    assert await client.resolve_sender(SPACE) == LINE
+    assert users.call_count == 2

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from collections.abc import Callable, Sequence
@@ -241,19 +242,20 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         return self.approval_policy(ctx, tool_def, tool_args)
 
     def plain_reply_allowed(self, ctx: RunContext[AgentDepsT], space_id: str, text: str) -> bool:
-        """Whether the approval policy lets this plain-text send to ``space_id`` go out without approval."""
+        """Whether the approval policy lets this automatic reply to ``space_id`` go out without approval."""
         tool = self.tools.get("send_message")
-        tool_def = tool.tool_def if tool is not None else ToolDefinition(name="send_message")
+        if tool is None:
+            return False
         args: dict[str, Any] = {
             "space_id": space_id,
             "text": text,
             "attachments": None,
-            "format": "plain",
+            "format": "markdown",
             "parent_message_id": None,
             "email": None,
             "telegram": None,
         }
-        return not self._needs_approval(ctx, tool_def, args)
+        return not self._needs_approval(ctx, tool.tool_def, args)
 
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[AgentDepsT], tool: ToolsetTool[AgentDepsT]
@@ -427,9 +429,11 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         if not text and not attachments:
             raise PhotonToolError("INVALID_INPUT", "Pass text, attachments, or both.")
         client = self.client
-        files: list[PreparedAttachment] = [
-            read_attachment(self._attachments.select(path)) for path in attachments or ()
-        ]
+
+        def _load_attachments() -> list[PreparedAttachment]:
+            return [read_attachment(self._attachments.select(path)) for path in attachments or ()]
+
+        files: list[PreparedAttachment] = await asyncio.to_thread(_load_attachments) if attachments else []
         content = MessageContent.prepare(
             text, format=format, parent_message_id=parent_message_id, attachments=files, email=email, telegram=telegram
         )

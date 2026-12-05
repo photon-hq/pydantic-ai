@@ -19,6 +19,7 @@ from os import getenv
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Generic, cast
+from weakref import WeakValueDictionary
 
 from photon_api import WebhookVerificationError, verify_webhook
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
@@ -261,7 +262,7 @@ async def _attachment_content(client: PhotonClient, attachment_id: str) -> UserC
     except PhotonToolError as error:
         logger.warning("Photon: could not read attachment %s: %s", attachment_id, error.code)
         return f"(Attachment {attachment_id} could not be read.)"
-    mime = str(meta.get("contentType") or "application/octet-stream")
+    mime = str(meta.get("contentType") or "application/octet-stream").split(";", 1)[0].strip().lower()
     name = meta.get("filename") or "unnamed"
     size = meta.get("sizeBytes")
     described = f"{name}, {mime}" + (f", {size} bytes" if size is not None else "")
@@ -274,6 +275,8 @@ async def _attachment_content(client: PhotonClient, attachment_id: str) -> UserC
     except PhotonToolError as error:
         logger.warning("Photon: could not download attachment %s: %s", attachment_id, error.code)
         return f"(Attachment {attachment_id}: {described}. It could not be downloaded.)"
+    if isinstance(data, bytes) and len(data) > _MAX_IMAGE_BYTES:
+        return f"(Attachment {attachment_id}: {described}. Too large to show.)"
     if not isinstance(data, bytes) or not _is_model_image(mime, data):
         return f"(Attachment {attachment_id}: {described}. Its content is not a readable {mime} image.)"
     return BinaryContent(data=data, media_type=mime)
@@ -343,6 +346,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         if reply_check_after is not None and reply_check_after < 0:
             raise ValueError("reply_check_after must be at least 0, or None")
         self.agent = agent
+        self._owns_client = client is None
         self.client = client or PhotonClient()
         self.deps = deps
         self.batch_window = batch_window
@@ -353,7 +357,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         self._events = EventLog(database)
         self.store = store if store is not None else _sqlite_store(database)
         self._batches: dict[str, _Batch] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._tasks: set[asyncio.Task[None]] = set()
         self.reply_check_after = reply_check_after
         self.on_reply_failed = on_reply_failed
@@ -395,18 +399,20 @@ class InboundProcessor(Generic[AgentDepsT]):
 
     async def stop(self) -> None:
         """Wait for running turns. Batches not yet started stay pending and are handled on the next start."""
+        self._started = False
         for batch in self._batches.values():
             if batch.timer is not None:
                 batch.timer.cancel()
         self._batches.clear()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
         # A delivery check only reads and logs; waiting up to reply_check_after on shutdown is not worth it.
-        for check in self._reply_checks:
+        for check in list(self._reply_checks):
             check.cancel()
         if self._reply_checks:
-            await asyncio.gather(*self._reply_checks, return_exceptions=True)
-        self._started = False
+            await asyncio.gather(*list(self._reply_checks), return_exceptions=True)
+        if self._owns_client:
+            await self.client.aclose()
 
     async def submit(self, event: PhotonWebhookEvent) -> bool:
         """Record an event and schedule its answer. Returns once the event ID is stored.
@@ -423,7 +429,8 @@ class InboundProcessor(Generic[AgentDepsT]):
         if not await self._events.record(event.id, message.space_id, event.raw):
             logger.debug("Photon: event %s was already received", event.id)
             return False
-        self._add_to_batch(message.space_id, event)
+        if self._started:
+            self._add_to_batch(message.space_id, event)
         return True
 
     def _answerable(self, message: PhotonMessage) -> bool:
@@ -454,7 +461,11 @@ class InboundProcessor(Generic[AgentDepsT]):
         task.add_done_callback(self._tasks.discard)
 
     def _lock(self, space_id: str) -> asyncio.Lock:
-        return self._locks.setdefault(space_id, asyncio.Lock())
+        lock = self._locks.get(space_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[space_id] = lock
+        return lock
 
     async def _handle(self, space_id: str, events: list[PhotonWebhookEvent]) -> None:
         async with self._lock(space_id):
@@ -474,9 +485,10 @@ class InboundProcessor(Generic[AgentDepsT]):
         prior = await self.store.load(space_id, limit=self.history_limit) or Conversation(conversation_id=space_id)
         deferred: DeferredToolResults | None = None
         pending = prior.deferred_tool_requests
-        if pending is not None and pending.approvals:
+        if pending is not None and (pending.approvals or pending.calls):
             deferred = pending.build_results(
-                approvals={call.tool_call_id: ToolDenied(SUPERSEDED) for call in pending.approvals}
+                approvals={call.tool_call_id: ToolDenied(SUPERSEDED) for call in pending.approvals},
+                calls={call.tool_call_id: SUPERSEDED for call in pending.calls},
             )
         prompt = await self._prompt(messages)
         context = PhotonReplyContext(

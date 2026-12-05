@@ -433,3 +433,13 @@ def test_inspecting_approvals_reads_validated_then_raw_arguments() -> None:
     )
     approvals = inspect_send_approvals(requests)
     assert [(item.tool_call_id, item.args["text"]) for item in approvals] == [("a", "validated"), ("b", "streamed")]
+
+
+async def test_plain_reply_allowed_respects_disabled_send_tool_and_markdown_policy(fixed: PhotonClient) -> None:
+    disabled = PhotonToolset[None](fixed, exclude_tools=["send_message"], approval_policy=False)
+    assert disabled.plain_reply_allowed(None, SPACE, "hi") is False  # type: ignore[arg-type]
+
+    no_markdown = PhotonToolset[None](
+        fixed, approval_policy=lambda ctx, tool_def, args: args.get("format") == "markdown"
+    )
+    assert no_markdown.plain_reply_allowed(None, SPACE, "**bold**") is False  # type: ignore[arg-type]

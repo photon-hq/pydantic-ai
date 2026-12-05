@@ -103,3 +103,55 @@ def test_the_router_returns_400_for_partial_decisions_and_409_for_stale_ids(
         assert stale.status_code == 409
         both = http.post(f"/approvals/{SPACE}", json={"c1": {"action": "deny"}, "c2": {"action": "deny"}})
         assert both.status_code == 200
+        assert both.json() == {"output": "done", "pending": []}
+
+
+def test_the_router_lists_non_send_approvals_and_returns_follow_up_pending(
+    photon: respx.MockRouter, client: PhotonClient, tmp_path: Path
+) -> None:
+    from pydantic_ai import Agent, DeferredToolRequests
+    from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    from pydantic_ai_photon import PhotonCapability
+
+    client._agent_user_id = "pho_usr_line"  # pyright: ignore[reportPrivateUsage]
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    step = 0
+
+    def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal step
+        step += 1
+        if step == 1:
+            return ModelResponse(parts=[ToolCallPart("other_action", {"target": "x"}, tool_call_id="other_1")])
+        if step == 2:
+            return ModelResponse(
+                parts=[ToolCallPart("send_message", {"space_id": "s_next", "text": "follow up"}, tool_call_id="send_2")]
+            )
+        return ModelResponse(parts=[TextPart("all done")])
+
+    agent = Agent(
+        FunctionModel(model_fn),
+        capabilities=[PhotonCapability(client=client)],
+        output_type=[str, DeferredToolRequests],
+    )
+
+    @agent.tool_plain(requires_approval=True)
+    def other_action(target: str) -> str:
+        return f"ran {target}"
+
+    inbound = InboundProcessor(agent, client=client, database=tmp_path / "app.db", batch_window=0.01)
+    with TestClient(app_for(inbound)) as http:
+        body = body_of(event_json("do it"))
+        assert http.post("/webhooks/photon", content=body, headers=signed(body)).status_code == 204
+        pending = wait_for(http, f"/approvals/{SPACE}")
+        assert pending == [{"tool_call_id": "other_1", "tool": "other_action", "args": {"target": "x"}}]
+        first = http.post(f"/approvals/{SPACE}", json={"other_1": {"action": "approve"}})
+        assert first.status_code == 200
+        payload = first.json()
+        assert payload["output"] is None
+        assert len(payload["pending"]) == 1
+        assert payload["pending"][0]["tool_call_id"] == "send_2"
+        second = http.post(f"/approvals/{SPACE}", json={"send_2": {"action": "deny"}})
+        assert second.status_code == 200
+        assert second.json() == {"output": "all done", "pending": []}

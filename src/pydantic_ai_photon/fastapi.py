@@ -18,7 +18,6 @@ from pydantic_ai.conversation_store import ConversationConflict
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.tools import ToolApproved, ToolDenied
 
-from pydantic_ai_photon.approval import inspect_send_approvals
 from pydantic_ai_photon.webhook import (
     ApprovalNotFoundError,
     InboundProcessor,
@@ -28,6 +27,19 @@ from pydantic_ai_photon.webhook import (
 )
 
 __all__ = ["Decision", "photon_router"]
+
+
+def _approval_items(pending: DeferredToolRequests) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for call in pending.approvals:
+        args = pending.validated_args.get(call.tool_call_id)
+        if args is None:
+            try:
+                args = call.args_as_dict()
+            except ValueError:
+                args = {}
+        items.append({"tool_call_id": call.tool_call_id, "tool": call.tool_name, "args": dict(args)})
+    return items
 
 
 class Decision(BaseModel):
@@ -85,22 +97,20 @@ def photon_router(
         pending = await inbound.pending_approvals(space_id)
         if pending is None:
             return []
-        return [
-            {"tool_call_id": item.tool_call_id, "tool": item.tool_name, "args": item.args}
-            for item in inspect_send_approvals(pending)
-        ]
+        return _approval_items(pending)
 
     @router.post(f"{approvals_path}/{{space_id}}")
     async def decide(space_id: str, decisions: dict[str, Decision]) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
         def build(pending: DeferredToolRequests) -> DeferredToolResults:
-            approval_ids = {call.tool_call_id for call in pending.approvals}
+            items = _approval_items(pending)
+            approval_ids = {item["tool_call_id"] for item in items}
             if set(decisions) - approval_ids:
                 raise ConversationConflict(space_id)
             if missing := approval_ids - set(decisions):
                 raise HTTPException(
                     status_code=400, detail=f"Every pending approval needs a decision; missing: {sorted(missing)}"
                 )
-            args = {item.tool_call_id: item.args for item in inspect_send_approvals(pending)}
+            args = {item["tool_call_id"]: item["args"] for item in items}
             results: dict[str, ToolApproved | ToolDenied] = {}
             for tool_call_id, decision in decisions.items():
                 if decision.action == "deny":
@@ -119,6 +129,10 @@ def photon_router(
             raise HTTPException(status_code=404, detail="Nothing is waiting for approval.") from None
         except (ValueError, ConversationConflict, UserError) as error:
             raise HTTPException(status_code=409, detail=f"The approval no longer applies: {error}") from None
-        return {"output": result.output if isinstance(result.output, str) else None}
+        pending_after = _approval_items(result.output) if isinstance(result.output, DeferredToolRequests) else []
+        return {
+            "output": result.output if isinstance(result.output, str) else None,
+            "pending": pending_after,
+        }
 
     return router

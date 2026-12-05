@@ -751,3 +751,119 @@ async def test_history_limit_changes_what_is_loaded_not_what_is_stored(
     assert store.limits == [2, 2, 2, 2, 2]
     stored = await store.load(SPACE)
     assert stored is not None and len(stored.messages) >= 6
+
+
+async def test_resolve_approvals_does_not_steal_pending_newer_event_key(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain(
+        ("tool", ("send_message", {"space_id": "pho_spc_other", "text": "ping"})),
+        ("text", "approved reply"),
+        ("text", "second turn reply"),
+    )
+    async with processor(make_agent(fixed, brain), fixed, database, batch_window=0.15) as inbound:
+        await inbound.submit(event("ping bob", event_id="evt_1"))
+        await settle(inbound)
+        pending = await inbound.pending_approvals(SPACE)
+        assert pending is not None
+        await inbound.submit(event("another question", event_id="evt_2"))
+        await inbound.resolve_approvals(SPACE, pending.build_results(approve_all=True))
+        await settle(inbound)
+    keys = [call.request.headers["idempotency-key"] for call in send.calls]
+    assert keys[1] == "evt_1.reply"
+    assert keys[2] == "evt_2.reply"
+
+
+async def test_stop_closes_owned_client_and_rejects_new_submissions(
+    photon_env: None, photon: respx.MockRouter, database: Path
+) -> None:
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    agent = Agent(FunctionModel(Brain()), capabilities=[PhotonCapability(agent_user_id=LINE)])
+    inbound = InboundProcessor(agent, database=database, batch_window=0.01, reply_check_after=None)
+    async with inbound:
+        _ = inbound.client._client()  # pyright: ignore[reportPrivateUsage]
+        assert inbound.client._sdk is not None  # pyright: ignore[reportPrivateUsage]
+    assert inbound.client._sdk is None  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(RuntimeError, match="Start"):
+        await inbound.submit(event())
+
+
+async def test_excluded_send_message_never_auto_replies(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    agent = make_agent(fixed, Brain(), exclude_tools=["send_message"])
+    async with processor(agent, fixed, database) as inbound:
+        await inbound.submit(event("hello"))
+        await settle(inbound)
+    assert not send.called
+
+
+async def test_space_locks_are_reclaimed_when_unused(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    import gc
+
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    async with processor(make_agent(fixed, Brain()), fixed, database) as inbound:
+        await inbound.submit(event("hello", space_id="pho_spc_ephemeral"))
+        await settle(inbound)
+        gc.collect()
+        assert "pho_spc_ephemeral" not in inbound._locks  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_oversized_downloaded_image_without_size_metadata_is_not_passed_to_model(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pydantic_ai_photon.webhook as webhook_mod
+
+    monkeypatch.setattr(webhook_mod, "_MAX_IMAGE_BYTES", 8)
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    photon.get(api_url("/attachments/pho_att_big")).respond(
+        json={"id": "pho_att_big", "contentType": "image/jpeg; charset=binary", "filename": "big.jpg"}
+    )
+    photon.get(api_url("/attachments/pho_att_big/content")).respond(content=JPEG)
+    brain = Brain()
+    content = {"type": "attachment", "attachmentId": "pho_att_big"}
+    async with processor(make_agent(fixed, brain), fixed, database) as inbound:
+        await inbound.submit(event(content=content))
+        await settle(inbound)
+    assert not any(isinstance(item, BinaryContent) for item in brain.prompts[0])
+    assert any("Too large to show" in item for item in brain.prompts[0] if isinstance(item, str))
+
+
+async def test_event_log_creates_parent_dir_and_indexes(tmp_path: Path) -> None:
+    import sqlite3
+
+    db = tmp_path / "nested" / "dir" / "events.db"
+    log = EventLog(db)
+    assert await log.record("evt_1", SPACE, event_json())
+    with sqlite3.connect(db) as conn:
+        indexes = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
+    assert "idx_photon_events_space_status_received" in indexes
+    assert "idx_photon_events_pending_received" in indexes
+
+
+async def test_new_message_supersedes_pending_external_deferred_calls(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    from pydantic_ai.tools import ToolDefinition
+    from pydantic_ai.toolsets import ExternalToolset
+
+    photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain(("tool", ("ext_tool", {"value": 1})), ("text", "fresh answer"))
+    agent = Agent[None, str | DeferredToolRequests](
+        FunctionModel(brain),
+        deps_type=type(None),
+        capabilities=[PhotonCapability(client=fixed, approval_policy=allow_inbound_space_replies())],
+        toolsets=[ExternalToolset([ToolDefinition(name="ext_tool")])],
+        output_type=[str, DeferredToolRequests],
+    )
+    async with processor(agent, fixed, database) as inbound:
+        await inbound.submit(event("run ext", event_id="evt_1"))
+        await settle(inbound)
+        await inbound.submit(event("never mind", event_id="evt_2"))
+        await settle(inbound)
+    assert len(brain.prompts) == 2
+    assert await EventLog(database).pending() == []
