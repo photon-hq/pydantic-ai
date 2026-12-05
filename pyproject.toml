@@ -27,13 +27,20 @@ dependencies = [
   "photonhq-api>=0.9.0,<1",
 ]
 
+[project.optional-dependencies]
+# SQLite conversation storage for InboundProcessor. An extra, because pydantic-ai-harness pins
+# pydantic-ai-slim to its own exact version.
+sqlite = ["pydantic-ai-harness>=0.77,<1"]
+
 [project.urls]
 Repository = "https://github.com/photon-hq/pydantic-ai"
 Documentation = "https://photon.codes/docs"
 
 [dependency-groups]
 dev = [
+  "fastapi>=0.115",
   "opentelemetry-sdk>=1.30",
+  "pydantic-ai-harness>=0.77,<1",
   "pyright==1.1.414",
   "pytest==9.2.0",
   "pytest-asyncio==1.5.0",

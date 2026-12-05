@@ -41,6 +41,10 @@ class PhotonReplyContext:
     agent_user_id: str
     platform: str | None = None
     replied: bool = False
+    auto_reply_allowed: bool | None = None
+    """Whether the run's final text may go out without approval, as PhotonCapability's policy decided.
+
+    None when nothing decided it."""
     _counts: dict[str, int] = field(default_factory=dict[str, int])
     _released: dict[str, set[int]] = field(default_factory=dict[str, set[int]])
 

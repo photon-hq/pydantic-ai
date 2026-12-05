@@ -240,6 +240,21 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             return self.approval_policy
         return self.approval_policy(ctx, tool_def, tool_args)
 
+    def plain_reply_allowed(self, ctx: RunContext[AgentDepsT], space_id: str, text: str) -> bool:
+        """Whether the approval policy lets this plain-text send to ``space_id`` go out without approval."""
+        tool = self.tools.get("send_message")
+        tool_def = tool.tool_def if tool is not None else ToolDefinition(name="send_message")
+        args: dict[str, Any] = {
+            "space_id": space_id,
+            "text": text,
+            "attachments": None,
+            "format": "plain",
+            "parent_message_id": None,
+            "email": None,
+            "telegram": None,
+        }
+        return not self._needs_approval(ctx, tool_def, args)
+
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[AgentDepsT], tool: ToolsetTool[AgentDepsT]
     ) -> Any:

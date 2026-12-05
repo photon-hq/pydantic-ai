@@ -13,19 +13,35 @@ from pydantic_ai_photon.models import (
     ToolName,
 )
 from pydantic_ai_photon.toolset import PhotonToolset
+from pydantic_ai_photon.webhook import (
+    ApprovalNotFoundError,
+    InboundProcessor,
+    PhotonMessage,
+    PhotonWebhookEvent,
+    WebhookAuthError,
+    WebhookPayloadError,
+    parse_webhook,
+)
 
 __all__ = [
     "ALL_TOOLS",
     "DEFAULT_TOOLS",
+    "ApprovalNotFoundError",
     "ApprovalPolicy",
     "EmailOptions",
+    "InboundProcessor",
     "Photon",
     "PhotonCapability",
     "PhotonClient",
+    "PhotonMessage",
     "PhotonToolError",
     "PhotonToolset",
+    "PhotonWebhookEvent",
     "Platform",
     "TelegramOptions",
     "ToolName",
+    "WebhookAuthError",
+    "WebhookPayloadError",
     "allow_inbound_space_replies",
+    "parse_webhook",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
@@ -20,6 +21,8 @@ PHOTON_ENVIRONMENT = (
 )
 
 ClientFactory = Callable[..., PhotonClient]
+
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 
 
 @pytest.fixture(autouse=True)

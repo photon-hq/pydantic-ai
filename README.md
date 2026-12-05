@@ -84,6 +84,96 @@ When a tool fails, the model sees the error code, a hint, and the Photon request
 
 The package picks the line that sends, orders iMessage participants, adds idempotency keys, and turns Photon's errors into either a retry with a hint the model can act on, or a failure it should not retry. Authentication failures, server errors, and network errors stop the run.
 
+## Answering inbound messages
+
+Point a Photon webhook destination at your app, verify each delivery with `parse_webhook`, and hand it to `InboundProcessor`:
+
+```bash
+pip install "pydantic-ai-photon[sqlite]" fastapi uvicorn
+export PHOTON_WEBHOOK_SECRET=whsec_...
+```
+
+```python
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from pydantic_ai import Agent, DeferredToolRequests
+from pydantic_ai_photon import (
+    InboundProcessor,
+    PhotonCapability,
+    PhotonClient,
+    WebhookAuthError,
+    WebhookPayloadError,
+    allow_inbound_space_replies,
+    parse_webhook,
+)
+
+client = PhotonClient()
+agent = Agent(
+    "openai:gpt-5",
+    capabilities=[PhotonCapability(client=client, approval_policy=allow_inbound_space_replies())],
+    output_type=[str, DeferredToolRequests],
+)
+inbound = InboundProcessor(agent, client=client, database="app.db")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with inbound:
+        yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.post("/webhooks/photon")
+async def photon_webhook(request: Request) -> Response:
+    try:
+        event = parse_webhook(await request.body(), request.headers, expected_project_id=client.project_id)
+    except WebhookAuthError:
+        raise HTTPException(status_code=401)
+    except WebhookPayloadError:
+        raise HTTPException(status_code=400)
+    await inbound.submit(event)
+    return Response(status_code=204)
+```
+
+What `InboundProcessor` does:
+
+- Records each event by ID before `submit` returns, so a redelivered event is skipped, and events a crash left unfinished are handled when it starts again.
+- Waits until a conversation has been quiet for 5 seconds (at most 10) and answers its messages together, so a photo and its caption, or text and the link iMessage splits off it, get one reply.
+- Runs one turn per conversation at a time, and keeps each conversation in the same SQLite file, keyed by its space ID.
+- Answers text, attachments, and groups; read receipts, typing updates, and the line's own messages start no run. JPEG, PNG, WebP, and GIF images reach the model; other files arrive as a short note.
+  Most photos taken on an iPhone are HEIC, which this version does not convert, so the agent does not see them: it gets a short note instead, until Photon converts them server-side. Asking the person to re-send the photo as JPEG rarely works; iOS chooses the format itself (the Camera's Most Compatible setting sends JPEG).
+- Reads a caption whether it arrives as its own message (iMessage) or on the photo itself (Telegram).
+- Sends the run's final text back, as Markdown, when the agent did not reply with `send_message` itself, and only if the capability's `approval_policy` lets a plain-text reply in that conversation go out without approval (for example `allow_inbound_space_replies()`). With approval on for every send, the final text is not sent: the agent has to reply with `send_message`, which waits for approval.
+- When a send is waiting for approval and the person writes again, cancels the waiting send and answers the new message.
+- Logs one line per turn with what happened: replied, automatic reply sent or skipped, or waiting for approval.
+
+Pending sends can be listed with `await inbound.pending_approvals(space_id)` and decided with `await inbound.resolve_approvals(space_id, pending.build_results(...))`.
+
+Limits of this version:
+
+- One process per database: the per-conversation lock is in memory.
+- Save the signing secret before you enable the webhook destination. With a wrong secret, `parse_webhook` rejects deliveries with 401, which Photon does not retry, so they are lost. With no secret configured at all, `parse_webhook` raises `ValueError` and the route answers 500, which Photon retries.
+- After a crash, a message the model sent with `send_message` can go out again if the model words it differently on the rerun. The automatic reply cannot repeat.
+
+### Delivery failures
+
+Photon can accept a message and fail it a few seconds later, for example with `message_submission_unknown`: "Photon could not confirm whether the message was sent". The send call has already returned by then, so nothing in the run sees it.
+
+For the automatic reply, `InboundProcessor` reads the message back once, `reply_check_after` seconds after sending it (5 by default; `None` turns it off). If it failed, it logs a warning and calls `on_reply_failed(event, message)`, where you can alert someone or retry:
+
+```python
+async def reply_failed(event, message):
+    print("reply failed", message["id"], message.get("failure"))
+
+
+inbound = InboundProcessor(agent, client=client, database="app.db", on_reply_failed=reply_failed)
+```
+
+For messages the agent sends with `send_message`, check them with `get_message`, or subscribe your webhook destination to Photon's message failure events.
+
 ## Options
 
 ```python
