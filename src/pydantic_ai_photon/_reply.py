@@ -40,6 +40,8 @@ class PhotonReplyContext:
     space_id: str
     agent_user_id: str
     platform: str | None = None
+    parent_message_id: str | None = None
+    """The thread a reply goes into by default: on Slack, the thread of the inbound message."""
     replied: bool = False
     auto_reply_allowed: bool | None = None
     """Whether the run's final text may go out without approval, as PhotonCapability's policy decided.

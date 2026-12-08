@@ -61,7 +61,8 @@ def photon_router(
 
     - ``POST {webhook_path}``: verifies the delivery (401 for a bad signature, 400 for an unusable
       event), records it, and answers 204.
-    - ``GET {approvals_path}/{space_id}``: the sends waiting for approval in a conversation.
+    - ``GET {approvals_path}/{space_id}``: the sends waiting for approval in a conversation. On Slack, add
+      ``?thread_id=`` with the thread's first message ID: each thread is its own conversation.
     - ``POST {approvals_path}/{space_id}``: decisions keyed by ``tool_call_id``, one for every waiting
       send (400 otherwise). When a newer message already cancelled them it answers 404 "Nothing is
       waiting for approval.", or 409 if other sends now wait under different IDs.
@@ -93,14 +94,18 @@ def photon_router(
         return router
 
     @router.get(f"{approvals_path}/{{space_id}}")
-    async def list_approvals(space_id: str) -> list[dict[str, Any]]:  # pyright: ignore[reportUnusedFunction]
-        pending = await inbound.pending_approvals(space_id)
+    async def list_approvals(  # pyright: ignore[reportUnusedFunction]
+        space_id: str, thread_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        pending = await inbound.pending_approvals(space_id, thread_id=thread_id)
         if pending is None:
             return []
         return _approval_items(pending)
 
     @router.post(f"{approvals_path}/{{space_id}}")
-    async def decide(space_id: str, decisions: dict[str, Decision]) -> dict[str, Any]:  # pyright: ignore[reportUnusedFunction]
+    async def decide(  # pyright: ignore[reportUnusedFunction]
+        space_id: str, decisions: dict[str, Decision], thread_id: str | None = None
+    ) -> dict[str, Any]:
         def build(pending: DeferredToolRequests) -> DeferredToolResults:
             items = _approval_items(pending)
             approval_ids = {item["tool_call_id"] for item in items}
@@ -124,7 +129,7 @@ def photon_router(
             return pending.build_results(approvals=results)
 
         try:
-            result = await inbound.resolve_approvals(space_id, build)
+            result = await inbound.resolve_approvals(space_id, build, thread_id=thread_id)
         except ApprovalNotFoundError:
             raise HTTPException(status_code=404, detail="Nothing is waiting for approval.") from None
         except (ValueError, ConversationConflict, UserError) as error:

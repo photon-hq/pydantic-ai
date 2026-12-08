@@ -5,13 +5,13 @@ build-backend = "hatchling.build"
 [project]
 name = "pydantic-ai-photon"
 version = "0.1.0"
-description = "Photon messaging for Pydantic AI agents: iMessage, SMS, WhatsApp, email and Telegram tools with human approval before sending."
+description = "Photon messaging for Pydantic AI agents: iMessage, SMS, WhatsApp, email, Telegram and Slack tools with human approval before sending."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "Photon" }]
-keywords = ["pydantic-ai", "photon", "imessage", "sms", "whatsapp", "telegram", "agents"]
+keywords = ["pydantic-ai", "photon", "imessage", "sms", "whatsapp", "telegram", "slack", "agents"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",

@@ -241,7 +241,9 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             return self.approval_policy
         return self.approval_policy(ctx, tool_def, tool_args)
 
-    def plain_reply_allowed(self, ctx: RunContext[AgentDepsT], space_id: str, text: str) -> bool:
+    def plain_reply_allowed(
+        self, ctx: RunContext[AgentDepsT], space_id: str, text: str, parent_message_id: str | None = None
+    ) -> bool:
         """Whether the approval policy lets this automatic reply to ``space_id`` go out without approval."""
         tool = self.tools.get("send_message")
         if tool is None:
@@ -251,7 +253,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             "text": text,
             "attachments": None,
             "format": "markdown",
-            "parent_message_id": None,
+            "parent_message_id": parent_message_id,
             "email": None,
             "telegram": None,
         }
@@ -325,11 +327,12 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
     # -- tools -------------------------------------------------------------------
 
     async def create_or_get_user(self, platform: Platform, handle: str) -> UserSummary:
-        """Find or create the Photon user for a phone number, email address, or username.
+        """Find or create the Photon user for a phone number, email address, username, or Slack member ID.
 
         Args:
             platform: The platform to reach them on.
-            handle: A phone number in E.164 form (+14155550100), an email address, or a platform username.
+            handle: A phone number in E.164 form (+14155550100), an email address, a platform username, or a
+                Slack member ID (U012AB3CD).
         """
         user = await self.client.request("create_or_get_user", body={"platform": platform, "handle": handle})
         return summarize_user(user)
@@ -382,7 +385,8 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
 
         Args:
             platform: Only conversations on this platform.
-            participant_handle: Only conversations with this phone number, email address, or username.
+            participant_handle: Only conversations with this phone number, email address, username, or Slack
+                member ID.
             participant_id: Only conversations with this user ID.
             page_size: Items per page, at most 100.
             page_token: nextPageToken from the previous page.
@@ -422,7 +426,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             text: The message text.
             attachments: Paths of local files to send.
             format: "markdown" to render Markdown where the platform supports it.
-            parent_message_id: Reply to this message.
+            parent_message_id: Reply to this message. When answering a Slack thread, defaults to that thread.
             email: Email-only options: subject, cc, bcc, reply_to.
             telegram: Telegram-only options: rich_message, send_as.
         """
@@ -434,10 +438,12 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             return [read_attachment(self._attachments.select(path)) for path in attachments or ()]
 
         files: list[PreparedAttachment] = await asyncio.to_thread(_load_attachments) if attachments else []
-        content = MessageContent.prepare(
-            text, format=format, parent_message_id=parent_message_id, attachments=files, email=email, telegram=telegram
-        )
         reply = current_reply(space_id, client.project_id)
+        # A reply into the Slack thread being answered stays in that thread unless the model names another parent.
+        parent = parent_message_id or (reply.parent_message_id if reply is not None else None)
+        content = MessageContent.prepare(
+            text, format=format, parent_message_id=parent, attachments=files, email=email, telegram=telegram
+        )
         claim = None
         arguments = {
             "space_id": space_id,

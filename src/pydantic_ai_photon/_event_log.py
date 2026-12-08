@@ -1,7 +1,8 @@
 """The table of webhook events InboundProcessor has accepted: one row per event ID, pending until handled.
 
 A redelivered event finds its row and is skipped. Rows still pending when the process starts were
-left by a crash and are handled again.
+left by a crash and are handled again. The ``space_id`` column holds the conversation key: the space ID,
+or ``space_id:thread_id`` for a Slack thread.
 """
 
 from __future__ import annotations

@@ -28,7 +28,7 @@ __all__ = ["Photon", "PhotonCapability"]
 
 @dataclass(init=False)
 class PhotonCapability(AbstractCapability[AgentDepsT]):
-    """Lets an agent message people over iMessage, SMS, WhatsApp, email, and Telegram through Photon.
+    """Lets an agent message people over iMessage, SMS, WhatsApp, email, Telegram, and Slack through Photon.
 
     ``send_message`` needs approval by default, so the agent's output type must include
     ``DeferredToolRequests``. Pass ``approval_policy=False`` to send without confirmation, or a
@@ -209,7 +209,9 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         """
         context = active_reply(project_id)
         if context is not None and isinstance(result.output, str):
-            context.auto_reply_allowed = self._toolset.plain_reply_allowed(ctx, context.space_id, result.output)
+            context.auto_reply_allowed = self._toolset.plain_reply_allowed(
+                ctx, context.space_id, result.output, context.parent_message_id
+            )
         return result
 
 

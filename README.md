@@ -1,6 +1,6 @@
 # pydantic-ai-photon
 
-Let a [Pydantic AI](https://ai.pydantic.dev) agent message people over iMessage, SMS, WhatsApp, email, and Telegram through [Photon](https://photon.codes).
+Let a [Pydantic AI](https://ai.pydantic.dev) agent message people over iMessage, SMS, WhatsApp, email, Telegram, and Slack through [Photon](https://photon.codes).
 
 ```bash
 pip install pydantic-ai-photon
@@ -67,7 +67,7 @@ if isinstance(result.output, DeferredToolRequests):
 
 | Tool | Default | What it does |
 | -- | -- | -- |
-| `create_or_get_user` | on | Find or create the Photon user for a phone number, email address, or username. |
+| `create_or_get_user` | on | Find or create the Photon user for a phone number, email address, username, or Slack member ID. |
 | `create_or_get_space` | on | Find or create the conversation with those users. The project's own line is added for you. |
 | `send_message` | on | Send text, Markdown, a reply to a message, or local files. |
 | `get_message` | on | Read a message's delivery status and failure reason. |
@@ -78,7 +78,7 @@ Every tool you turn on adds to each request's input tokens and to response time,
 
 `list_messages` can read every conversation in the project. For an agent that talks to end users, consider `exclude_tools=["list_messages"]`, so one person cannot get it to read another's messages.
 
-Handles are what each platform identifies people by: an E.164 phone number for iMessage, SMS and WhatsApp, an email address for email, and for Telegram the user's numeric ID, not their @username.
+Handles are what each platform identifies people by: an E.164 phone number for iMessage, SMS and WhatsApp, an email address for email, for Telegram the user's numeric ID, not their @username, and for Slack the member ID (`U012AB3CD`).
 
 When a tool fails, the model sees the error code, a hint, and the Photon request ID, which finds the request in the dashboard's API Activities.
 
@@ -148,9 +148,11 @@ What `InboundProcessor` does:
 - Reads a caption whether it arrives as its own message (iMessage) or on the photo itself (Telegram).
 - Sends the run's final text back, as Markdown, when the agent did not reply with `send_message` itself, and only if the capability's `approval_policy` lets a plain-text reply in that conversation go out without approval (for example `allow_inbound_space_replies()`). With approval on for every send, the final text is not sent: the agent has to reply with `send_message`, which waits for approval.
 - When a send is waiting for approval and the person writes again, cancels the waiting send and answers the new message.
+- In a group space, answers only messages that mention the agent, on platforms that report mentions (Slack). Direct spaces, and every platform that does not report mentions (iMessage, SMS, WhatsApp, email, Telegram), are answered as before. Pass `respond_to="all"` to answer every message.
+- On Slack, treats each thread as its own conversation, keyed `space_id:thread_id`, where the thread ID is the ID of the thread's first message (a top-level channel message starts a thread; a top-level direct message does not, so DMs stay flat and keyed by `space_id`): its own history, batch, lock, and sends waiting for approval. The automatic reply goes into the thread, and so does a `send_message` to the same channel unless the model passes another `parent_message_id`. The model sees the thread in the Photon context line as `thread_id`.
 - Logs one line per turn with what happened: replied, automatic reply sent or skipped, or waiting for approval.
 
-Pending sends can be listed with `await inbound.pending_approvals(space_id)` and decided with `await inbound.resolve_approvals(space_id, pending.build_results(...))`. `inspect_send_approvals(pending)` returns what each waiting send is about to send, also for a run that `run_stream()` ended.
+Pending sends can be listed with `await inbound.pending_approvals(space_id)` and decided with `await inbound.resolve_approvals(space_id, pending.build_results(...))`. For a Slack thread, pass `thread_id=` to both. `inspect_send_approvals(pending)` returns what each waiting send is about to send, also for a run that `run_stream()` ended.
 
 With `pip install "pydantic-ai-photon[fastapi]"`, `photon_router(inbound)` gives you the webhook route and the approval routes ready-made:
 
@@ -159,6 +161,8 @@ from pydantic_ai_photon.fastapi import photon_router
 
 app.include_router(photon_router(inbound))  # POST /webhooks/photon, GET/POST /approvals/{space_id}
 ```
+
+For a Slack thread, add `?thread_id=` to the approval routes.
 
 Put the approval routes behind your own authentication, or pass `approvals_path=None`.
 
