@@ -8,7 +8,7 @@ from typing import Any, Literal, NotRequired
 from pydantic import BaseModel, Field
 from typing_extensions import TypedDict
 
-Platform = Literal["imessage", "sms", "whatsapp", "whatsapp_business", "email", "telegram"]
+Platform = Literal["imessage", "sms", "whatsapp", "whatsapp_business", "email", "telegram", "slack"]
 
 ToolName = Literal[
     "create_or_get_user",

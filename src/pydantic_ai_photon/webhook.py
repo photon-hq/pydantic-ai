@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from os import getenv
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Generic, cast
+from typing import Any, Generic, Literal, cast
 from weakref import WeakValueDictionary
 
 from photon_api import WebhookVerificationError, verify_webhook
@@ -40,6 +40,7 @@ __all__ = [
     "InboundProcessor",
     "PhotonMessage",
     "PhotonWebhookEvent",
+    "RespondTo",
     "WebhookAuthError",
     "WebhookPayloadError",
     "parse_webhook",
@@ -60,6 +61,8 @@ Worded as a cancellation by the user: a model reading a softer "superseded" re-q
 """
 
 _ANSWERED_CONTENT = frozenset({"text", "attachment", "group"})
+_THREADED_PLATFORMS = frozenset({"slack"})
+"""Platforms where each thread is its own conversation and the automatic reply goes into the thread."""
 _MODEL_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
@@ -102,6 +105,27 @@ def _parts(content: Mapping[str, Any]) -> list[dict[str, Any]]:
     return cast(list[dict[str, Any]], parts)
 
 
+def _mentions(content: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The user IDs a message mentions, or None when the platform does not report mentions.
+
+    Platforms that report mentions always send a ``mentions`` list, empty when nobody is mentioned. It may sit
+    on the content or, for a group, on its parts. Items are user IDs or objects with an ``id``; anything else is
+    ignored. A missing or non-list field means the platform does not report mentions.
+    """
+    sources: list[Any] = [content.get("mentions")]
+    if content.get("type") == "group" and isinstance(parts := content.get("parts"), list):
+        sources += [cast(Mapping[str, Any], part).get("mentions") for part in parts if isinstance(part, Mapping)]
+    lists = [cast(list[Any], source) for source in sources if isinstance(source, list)]
+    if not lists:
+        return None
+    ids: list[str] = []
+    for item in (item for mentions in lists for item in mentions):
+        user_id = _text(cast(Mapping[str, Any], item).get("id") if isinstance(item, Mapping) else item)
+        if user_id and user_id not in ids:
+            ids.append(user_id)
+    return tuple(ids)
+
+
 def _caption(part: Mapping[str, Any]) -> str | None:
     """The caption an attachment carries itself. Telegram sends a photo and its caption as one attachment
     message with the caption in ``metadata.caption``; iMessage sends the caption as a separate text message."""
@@ -114,7 +138,12 @@ def _caption(part: Mapping[str, Any]) -> str | None:
 
 @dataclass(frozen=True)
 class PhotonMessage:
-    """The fields of an inbound message needed to answer it. ``agent_user_id`` is the line that received it."""
+    """The fields of an inbound message needed to answer it. ``agent_user_id`` is the line that received it.
+
+    ``space_kind`` is the space's kind (``"direct"``, ``"group"``, or ``"thread"`` for email), None when the event
+    does not say. ``mentions`` holds the user IDs the message mentions, None when the platform does not report
+    mentions.
+    """
 
     id: str
     platform: str
@@ -124,6 +153,8 @@ class PhotonMessage:
     agent_user_id: str | None
     content: dict[str, Any]
     parent_message_id: str | None = None
+    space_kind: str | None = None
+    mentions: tuple[str, ...] | None = None
 
     @classmethod
     def from_api(cls, message: Mapping[str, Any]) -> PhotonMessage:
@@ -139,6 +170,8 @@ class PhotonMessage:
             _parts(content)
         sent_by = message.get("sentBy")
         sender_kind = cast(Mapping[str, Any], sent_by).get("kind") if isinstance(sent_by, Mapping) else None
+        space = message.get("space")
+        space_kind = cast(Mapping[str, Any], space).get("kind") if isinstance(space, Mapping) else None
         return cls(
             id=message_id,
             platform=platform,
@@ -148,11 +181,32 @@ class PhotonMessage:
             agent_user_id=_related_id(message, "receivedBy"),
             content=content,
             parent_message_id=_text(message.get("parentMessageId")),
+            space_kind=_text(space_kind),
+            mentions=_mentions(content),
         )
 
     @property
     def content_type(self) -> str:
         return str(self.content.get("type", ""))
+
+    @property
+    def thread_id(self) -> str | None:
+        """On Slack, the thread the message belongs to: the ID of the thread's first message. None elsewhere."""
+        if self.platform not in _THREADED_PLATFORMS:
+            return None
+        return self.parent_message_id or self.id
+
+    @property
+    def conversation_id(self) -> str:
+        """What the conversation is keyed by: the space ID, or on Slack the space ID and the thread."""
+        return _conversation_id(self.space_id, self.thread_id)
+
+    def addresses(self, agent_user_id: str) -> bool:
+        """Whether the message is meant for this agent: a direct space, a platform that does not report
+        mentions, or a mention of the agent. A missing space kind counts as direct."""
+        if self.space_kind in (None, "direct") or self.mentions is None:
+            return True
+        return agent_user_id in self.mentions
 
     def text(self) -> str:
         """The text of a text message, or the text parts of a group joined by newlines."""
@@ -166,6 +220,12 @@ class PhotonMessage:
 
     def attachment_ids(self) -> list[str]:
         return [part["attachmentId"] for part in _parts(self.content) if part.get("type") == "attachment"]
+
+
+def _conversation_id(space_id: str, thread_id: str | None = None) -> str:
+    """The key ``InboundProcessor`` stores a conversation under: ``space_id``, or ``space_id:thread_id`` for a
+    Slack thread."""
+    return f"{space_id}:{thread_id}" if thread_id else space_id
 
 
 @dataclass(frozen=True)
@@ -292,6 +352,10 @@ class _Batch:
     timer: asyncio.TimerHandle | None = None
 
 
+RespondTo = Literal["mentions", "all"]
+"""Which group messages ``InboundProcessor`` answers: ``"mentions"`` only those that mention the agent, where the
+platform reports mentions; ``"all"`` every one."""
+
 ReplyFailedHandler = Callable[["PhotonWebhookEvent", dict[str, Any]], Awaitable[None] | None]
 """Called with the last event of the turn and the failed message, as ``get_message`` returns it."""
 
@@ -319,6 +383,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         reply_check_after: float | None = 5.0,
         on_reply_failed: ReplyFailedHandler | None = None,
         history_limit: int | None = None,
+        respond_to: RespondTo = "mentions",
     ) -> None:
         """Create a processor.
 
@@ -338,6 +403,9 @@ class InboundProcessor(Generic[AgentDepsT]):
                 turn and the message. A failure is also logged as a warning.
             history_limit: Load only this many of a conversation's most recent messages for each turn. The
                 stored conversation keeps every message. Defaults to no limit.
+            respond_to: ``"mentions"`` (the default) answers a message in a group space only when it mentions the
+                agent. Platforms that do not report mentions (all but Slack) and direct spaces are always
+                answered. ``"all"`` answers every message.
         """
         if database is None:
             raise ValueError("InboundProcessor needs database= for its event table.")
@@ -345,6 +413,9 @@ class InboundProcessor(Generic[AgentDepsT]):
             raise ValueError("batch_window must be at least 0 and at most batch_max_wait")
         if reply_check_after is not None and reply_check_after < 0:
             raise ValueError("reply_check_after must be at least 0, or None")
+        if respond_to not in ("mentions", "all"):
+            raise ValueError('respond_to must be "mentions" or "all"')
+        self.respond_to: RespondTo = respond_to
         self.agent = agent
         self._owns_client = client is None
         self.client = client or PhotonClient()
@@ -390,12 +461,12 @@ class InboundProcessor(Generic[AgentDepsT]):
             if event.type != "message.received" or event.message is None or not self._answerable(event.message):
                 skipped.append(event.id)
                 continue
-            recovered.setdefault(event.message.space_id, []).append(event)
+            recovered.setdefault(event.message.conversation_id, []).append(event)
         if skipped:
             await self._events.finish(skipped)
-        for space_id, events in recovered.items():
-            logger.info("Photon: resuming %d unfinished events in %s", len(events), space_id)
-            self._spawn(space_id, events)
+        for key, events in recovered.items():
+            logger.info("Photon: resuming %d unfinished events in %s", len(events), key)
+            self._spawn(key, events)
 
     async def stop(self) -> None:
         """Wait for running turns. Batches not yet started stay pending and are handled on the next start."""
@@ -418,71 +489,77 @@ class InboundProcessor(Generic[AgentDepsT]):
         """Record an event and schedule its answer. Returns once the event ID is stored.
 
         Returns False when the event is skipped: a redelivery, an event other than
-        ``message.received``, an echo of the project's own message, or content that is not text,
-        an attachment, or a group (such as a read receipt or a typing update).
+        ``message.received``, an echo of the project's own message, content that is not text,
+        an attachment, or a group (such as a read receipt or a typing update), or, with
+        ``respond_to="mentions"``, a group message that does not mention the agent.
         """
         if not self._started:
             raise RuntimeError("Start the InboundProcessor first: use it as `async with inbound:`.")
         message = event.message
         if event.type != "message.received" or message is None or not self._answerable(message):
             return False
-        if not await self._events.record(event.id, message.space_id, event.raw):
+        # Conversations, batches, locks and the event log are keyed by conversation: the space, or a Slack thread.
+        key = message.conversation_id
+        if not await self._events.record(event.id, key, event.raw):
             logger.debug("Photon: event %s was already received", event.id)
             return False
         if self._started:
-            self._add_to_batch(message.space_id, event)
+            self._add_to_batch(key, event)
         return True
 
     def _answerable(self, message: PhotonMessage) -> bool:
         if message.content_type not in _ANSWERED_CONTENT or not message.agent_user_id:
             return False
-        return message.sender_kind != "agent" and message.sender_id != message.agent_user_id
+        if message.sender_kind == "agent" or message.sender_id == message.agent_user_id:
+            return False
+        return self.respond_to == "all" or message.addresses(message.agent_user_id)
 
-    def _add_to_batch(self, space_id: str, event: PhotonWebhookEvent) -> None:
+    def _add_to_batch(self, key: str, event: PhotonWebhookEvent) -> None:
         loop = asyncio.get_running_loop()
         now = loop.time()
-        batch = self._batches.get(space_id)
+        batch = self._batches.get(key)
         if batch is None:
-            batch = self._batches[space_id] = _Batch([], now)
+            batch = self._batches[key] = _Batch([], now)
         batch.events.append(event)
         if batch.timer is not None:
             batch.timer.cancel()
         delay = max(0.0, min(now + self.batch_window, batch.first_at + self.batch_max_wait) - now)
-        batch.timer = loop.call_later(delay, self._flush, space_id)
+        batch.timer = loop.call_later(delay, self._flush, key)
 
-    def _flush(self, space_id: str) -> None:
-        batch = self._batches.pop(space_id, None)
+    def _flush(self, key: str) -> None:
+        batch = self._batches.pop(key, None)
         if batch is not None and batch.events:
-            self._spawn(space_id, batch.events)
+            self._spawn(key, batch.events)
 
-    def _spawn(self, space_id: str, events: list[PhotonWebhookEvent]) -> None:
-        task = asyncio.create_task(self._handle(space_id, events))
+    def _spawn(self, key: str, events: list[PhotonWebhookEvent]) -> None:
+        task = asyncio.create_task(self._handle(key, events))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def _lock(self, space_id: str) -> asyncio.Lock:
-        lock = self._locks.get(space_id)
+    def _lock(self, key: str) -> asyncio.Lock:
+        lock = self._locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
-            self._locks[space_id] = lock
+            self._locks[key] = lock
         return lock
 
-    async def _handle(self, space_id: str, events: list[PhotonWebhookEvent]) -> None:
-        async with self._lock(space_id):
+    async def _handle(self, key: str, events: list[PhotonWebhookEvent]) -> None:
+        async with self._lock(key):
             for block in _by_sender(events):
                 try:
-                    await self._turn(space_id, block)
+                    await self._turn(key, block)
                 except ConversationConflict:
-                    logger.error("Photon: conversation %s changed during the turn; not rerunning it", space_id)
+                    logger.error("Photon: conversation %s changed during the turn; not rerunning it", key)
                 except Exception:
                     logger.exception("Photon: turn for events %s failed", [event.id for event in block])
                 await self._events.finish([event.id for event in block])
 
-    async def _turn(self, space_id: str, events: list[PhotonWebhookEvent]) -> None:
+    async def _turn(self, key: str, events: list[PhotonWebhookEvent]) -> None:
         messages = [event.message for event in events if event.message is not None]
         latest, last_event = messages[-1], events[-1]
         assert latest.agent_user_id is not None
-        prior = await self.store.load(space_id, limit=self.history_limit) or Conversation(conversation_id=space_id)
+        space_id, thread_id = latest.space_id, latest.thread_id
+        prior = await self.store.load(key, limit=self.history_limit) or Conversation(conversation_id=key)
         deferred: DeferredToolResults | None = None
         pending = prior.deferred_tool_requests
         if pending is not None and (pending.approvals or pending.calls):
@@ -492,7 +569,12 @@ class InboundProcessor(Generic[AgentDepsT]):
             )
         prompt = await self._prompt(messages)
         context = PhotonReplyContext(
-            self.client.project_id, last_event.id, space_id, latest.agent_user_id, platform=latest.platform
+            self.client.project_id,
+            last_event.id,
+            space_id,
+            latest.agent_user_id,
+            platform=latest.platform,
+            parent_message_id=thread_id,
         )
         with reply_context(context):
             result = await self.agent.run(prompt, conversation=prior, deferred_tool_results=deferred, deps=self.deps)
@@ -505,11 +587,10 @@ class InboundProcessor(Generic[AgentDepsT]):
             replied=context.replied,
             allowed=context.auto_reply_allowed,
             event=last_event,
+            parent_message_id=thread_id,
         )
         cancelled = f"; cancelled {len(pending.approvals)} send(s) waiting for approval" if deferred and pending else ""
-        logger.info(
-            "Photon: turn in %s for events %s: %s%s", space_id, [event.id for event in events], outcome, cancelled
-        )
+        logger.info("Photon: turn in %s for events %s: %s%s", key, [event.id for event in events], outcome, cancelled)
 
     async def _send_reply(
         self,
@@ -521,6 +602,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         replied: bool,
         allowed: bool | None,
         event: PhotonWebhookEvent | None = None,
+        parent_message_id: str | None = None,
     ) -> str:
         """Send the run's final text back when the agent did not reply itself. Returns what happened, for the log."""
         if replied:
@@ -544,7 +626,7 @@ class InboundProcessor(Generic[AgentDepsT]):
                 space_id,
                 # Models write Markdown; sent as plain text, iMessage showed literal **bold**. Photon renders
                 # Markdown where the platform supports it, as send_message's format option does.
-                MessageContent.prepare(text, format="markdown"),
+                MessageContent.prepare(text, format="markdown", parent_message_id=parent_message_id),
                 idempotency_key=event_key(event_id, "reply"),
                 sender_id=sender_id,
             )
@@ -591,9 +673,10 @@ class InboundProcessor(Generic[AgentDepsT]):
 
     async def _prompt(self, messages: Sequence[PhotonMessage]) -> list[UserContent]:
         latest = messages[-1]
+        thread = f", thread_id={latest.thread_id}" if latest.thread_id else ""
         routing = (
             f"[Photon context: space_id={latest.space_id}, message_id={latest.id}, "
-            f"platform={latest.platform}, sender_id={latest.sender_id}]"
+            f"platform={latest.platform}, sender_id={latest.sender_id}{thread}]"
         )
         text = "\n".join(filter(None, (message.text() for message in messages)))
         prompt: list[UserContent] = [f"{routing}\n{text or '(The user sent attachments without text.)'}"]
@@ -604,9 +687,13 @@ class InboundProcessor(Generic[AgentDepsT]):
 
     # -- approvals ----------------------------------------------------------------------
 
-    async def pending_approvals(self, space_id: str) -> DeferredToolRequests | None:
-        """The sends in this conversation waiting for approval, if any."""
-        conversation = await self.store.load(space_id, limit=self.history_limit)
+    async def pending_approvals(self, space_id: str, *, thread_id: str | None = None) -> DeferredToolRequests | None:
+        """The sends in this conversation waiting for approval, if any.
+
+        On Slack each thread is its own conversation: pass ``thread_id``, the ID of the thread's first message
+        (``PhotonMessage.thread_id``).
+        """
+        conversation = await self.store.load(_conversation_id(space_id, thread_id), limit=self.history_limit)
         pending = conversation.deferred_tool_requests if conversation is not None else None
         return pending if pending is not None and pending.approvals else None
 
@@ -616,11 +703,13 @@ class InboundProcessor(Generic[AgentDepsT]):
         results: DeferredToolResults | Callable[[DeferredToolRequests], DeferredToolResults],
         *,
         expected_revision: str | None = None,
+        thread_id: str | None = None,
     ) -> AgentRunResult[Any]:
         """Continue a conversation with decisions on its pending sends, and save it.
 
         ``results`` may be a ``DeferredToolResults`` or a function building one from the
-        conversation's current ``DeferredToolRequests`` under the per-space lock.
+        conversation's current ``DeferredToolRequests`` under the per-conversation lock.
+        On Slack, ``thread_id`` names the thread, as for ``pending_approvals``; the reply goes into it.
 
         Raises:
             ConversationConflict: The conversation changed since ``expected_revision``, for example
@@ -628,23 +717,31 @@ class InboundProcessor(Generic[AgentDepsT]):
             ApprovalNotFoundError: The conversation has nothing waiting for approval.
             ValueError: ``results`` has missing or unknown tool call IDs for the pending requests.
         """
-        async with self._lock(space_id):
-            conversation = await self.store.load(space_id, limit=self.history_limit)
+        key = _conversation_id(space_id, thread_id)
+        async with self._lock(key):
+            conversation = await self.store.load(key, limit=self.history_limit)
             pending = conversation.deferred_tool_requests if conversation is not None else None
             if conversation is None or pending is None or not (pending.approvals or pending.calls):
-                raise ApprovalNotFoundError(f"Nothing in {space_id} is waiting for approval.")
+                raise ApprovalNotFoundError(f"Nothing in {key} is waiting for approval.")
             if expected_revision is not None and conversation.revision != expected_revision:
-                raise ConversationConflict(space_id)
+                raise ConversationConflict(key)
             resolved = results(pending) if callable(results) else results
             _check_deferred_results(pending, resolved)
             denied_own_space = _denied_space(space_id, pending, resolved)
-            last_event = await self._latest_event(space_id)
+            last_event = await self._latest_event(key)
             event_id = last_event.id if last_event is not None else f"approval-{conversation.revision or space_id}"
             inbound_msg = last_event.message if last_event is not None else None
             sender_id = (inbound_msg.agent_user_id if inbound_msg is not None else None) or self.client.agent_user_id
             platform = inbound_msg.platform if inbound_msg is not None else None
             context = (
-                PhotonReplyContext(self.client.project_id, event_id, space_id, sender_id, platform=platform)
+                PhotonReplyContext(
+                    self.client.project_id,
+                    event_id,
+                    space_id,
+                    sender_id,
+                    platform=platform,
+                    parent_message_id=thread_id,
+                )
                 if sender_id
                 else None
             )
@@ -656,12 +753,19 @@ class InboundProcessor(Generic[AgentDepsT]):
                 replied = context.replied if context is not None else _replied_in_run(space_id, result)
                 allowed = context.auto_reply_allowed if context is not None else None
                 await self._send_reply(
-                    space_id, event_id, sender_id, result, replied=replied, allowed=allowed, event=last_event
+                    space_id,
+                    event_id,
+                    sender_id,
+                    result,
+                    replied=replied,
+                    allowed=allowed,
+                    event=last_event,
+                    parent_message_id=thread_id,
                 )
             return result
 
-    async def _latest_event(self, space_id: str) -> PhotonWebhookEvent | None:
-        payload = await self._events.latest_for_space(space_id)
+    async def _latest_event(self, key: str) -> PhotonWebhookEvent | None:
+        payload = await self._events.latest_for_space(key)
         if payload is None:
             return None
         try:

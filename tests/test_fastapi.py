@@ -155,3 +155,31 @@ def test_the_router_lists_non_send_approvals_and_returns_follow_up_pending(
         second = http.post(f"/approvals/{SPACE}", json={"send_2": {"action": "deny"}})
         assert second.status_code == 200
         assert second.json() == {"output": "all done", "pending": []}
+
+
+def test_the_approval_routes_take_a_slack_thread(
+    photon: respx.MockRouter, client: PhotonClient, tmp_path: Path
+) -> None:
+    client._agent_user_id = "pho_usr_line"  # pyright: ignore[reportPrivateUsage]
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain(("tool", ("send_message", {"space_id": "pho_spc_other", "text": "hi other"})))
+    inbound = InboundProcessor(
+        make_agent(client, brain), client=client, database=tmp_path / "app.db", batch_window=0.01
+    )
+    event = event_json("tell bob", content={"type": "text", "text": "tell bob", "mentions": ["pho_usr_line"]})
+    event["data"]["object"].update(platform="slack", parentMessageId="pho_msg_root")
+    event["data"]["object"]["space"]["kind"] = "group"
+    with TestClient(app_for(inbound)) as http:
+        body = body_of(event)
+        assert http.post("/webhooks/photon", content=body, headers=signed(body)).status_code == 204
+        pending = wait_for(http, f"/approvals/{SPACE}?thread_id=pho_msg_root")
+        assert http.get(f"/approvals/{SPACE}").json() == []
+        decided = http.post(
+            f"/approvals/{SPACE}?thread_id=pho_msg_root", json={pending[0]["tool_call_id"]: {"action": "approve"}}
+        )
+        assert decided.status_code == 200
+    bodies = [json.loads(call.request.content) for call in send.calls]
+    assert [(b["spaceId"], b.get("parentMessageId")) for b in bodies] == [
+        ("pho_spc_other", None),
+        (SPACE, "pho_msg_root"),
+    ]
