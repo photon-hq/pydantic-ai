@@ -920,6 +920,12 @@ def test_only_slack_messages_have_a_thread() -> None:
     assert (root.thread_id, root.conversation_id) == ("pho_msg_evt_1", f"{CHANNEL}:pho_msg_evt_1")
     assert (reply.thread_id, reply.conversation_id) == ("pho_msg_root", f"{CHANNEL}:pho_msg_root")
     assert (imessage.thread_id, imessage.conversation_id) == (None, CHANNEL)
+    for space_kind in ("direct", None):
+        dm = slack_event(space_kind=space_kind).message
+        dm_reply = slack_event(space_kind=space_kind, parent="pho_msg_root").message
+        assert dm is not None and dm_reply is not None
+        assert (dm.thread_id, dm.conversation_id) == (None, CHANNEL)
+        assert (dm_reply.thread_id, dm_reply.conversation_id) == ("pho_msg_root", f"{CHANNEL}:pho_msg_root")
 
 
 async def test_a_slack_message_that_does_not_mention_the_agent_is_skipped(
@@ -1072,3 +1078,31 @@ async def test_slack_approvals_belong_to_their_thread(
         (CHANNEL, "approved in a", "pho_msg_a"),
     ]
     assert send.calls[2].request.headers["idempotency-key"] == "evt_1.reply"
+
+
+async def test_a_top_level_slack_dm_stays_flat(photon: respx.MockRouter, fixed: PhotonClient, database: Path) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain()
+    async with processor(make_agent(fixed, brain), fixed, database) as inbound:
+        assert await inbound.submit(slack_event("hi bot", space_kind="direct", mentions=[]))
+        await settle(inbound)
+        assert await inbound.store.load(CHANNEL) is not None
+        assert await inbound.store.load(f"{CHANNEL}:pho_msg_evt_1") is None
+    assert brain.prompts[0][0] == (
+        f"[Photon context: space_id={CHANNEL}, message_id=pho_msg_evt_1, platform=slack, sender_id={HUMAN}]\nhi bot"
+    )
+    assert "parentMessageId" not in json.loads(send.calls.last.request.content)
+
+
+async def test_a_thread_reply_in_a_slack_dm_stays_in_its_thread(
+    photon: respx.MockRouter, fixed: PhotonClient, database: Path
+) -> None:
+    send = photon.post(api_url("/messages")).respond(202, json=message_json())
+    brain = Brain()
+    async with processor(make_agent(fixed, brain), fixed, database) as inbound:
+        assert await inbound.submit(slack_event("in thread", space_kind="direct", mentions=[], parent="pho_msg_root"))
+        await settle(inbound)
+        assert await inbound.store.load(f"{CHANNEL}:pho_msg_root") is not None
+        assert await inbound.store.load(CHANNEL) is None
+    assert brain.prompts[0][0].endswith(", thread_id=pho_msg_root]\nin thread")
+    assert json.loads(send.calls.last.request.content)["parentMessageId"] == "pho_msg_root"

@@ -191,10 +191,15 @@ class PhotonMessage:
 
     @property
     def thread_id(self) -> str | None:
-        """On Slack, the thread the message belongs to: the ID of the thread's first message. None elsewhere."""
+        """On Slack, the thread the message belongs to: the ID of the thread's first message. None elsewhere.
+
+        A top-level message in a direct space (or one whose kind is unknown) starts no thread, so a DM stays flat.
+        """
         if self.platform not in _THREADED_PLATFORMS:
             return None
-        return self.parent_message_id or self.id
+        if self.parent_message_id:
+            return self.parent_message_id
+        return None if self.space_kind in (None, "direct") else self.id
 
     @property
     def conversation_id(self) -> str:
