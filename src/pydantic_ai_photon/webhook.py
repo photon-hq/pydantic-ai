@@ -195,7 +195,7 @@ class PhotonWebhookEvent:
         if api_version is not None and api_version not in SUPPORTED_API_VERSIONS:
             raise WebhookPayloadError(f"Unsupported webhook API version {api_version!r}")
         message = None
-        if event_type.startswith("message."):
+        if event_type.startswith("message.") and (event_type == "message.received" or "object" in data):
             obj = data.get("object")
             if not isinstance(obj, dict):
                 raise WebhookPayloadError("The message event has no message")
