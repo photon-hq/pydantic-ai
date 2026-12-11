@@ -116,6 +116,26 @@ def test_a_body_that_is_not_json_is_a_payload_error() -> None:
         parse_webhook(b"nope", signed(b"nope"), secret=WEBHOOK_SECRET)
 
 
+@pytest.mark.parametrize("event_type", ["message.update.failed", "message.delete.failed", "message.notify.failed"])
+def test_message_mutation_failure_events_without_object_are_accepted_and_ignored(event_type: str) -> None:
+    payload = {
+        "id": "evt_mut_fail",
+        "type": event_type,
+        "apiVersion": "2026-07-01",
+        "data": {
+            "projectId": PROJECT,
+            "actorId": LINE,
+            "target": {"messageId": "pho_msg_1"},
+            "error": {"code": "OPERATION_EXPIRED", "message": "Timed out."},
+        },
+    }
+    body = body_of(payload)
+    parsed = parse_webhook(body, signed(body, delivery_id="evt_mut_fail"), secret=WEBHOOK_SECRET)
+    assert parsed.id == "evt_mut_fail"
+    assert parsed.type == event_type
+    assert parsed.message is None
+
+
 def test_a_telegram_caption_is_part_of_the_text() -> None:
     content = {
         "type": "attachment",

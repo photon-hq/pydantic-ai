@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   merge_group:
+  # Weekly, so a new pydantic-ai or photonhq-api release that breaks the package
+  # fails here even when nobody pushes. Saturday 16:00 UTC, before the Capy
+  # maintenance automation runs at 10:00 Pacific and reads the result.
+  schedule:
+    - cron: "0 16 * * 6"
 
 permissions:
   contents: read
@@ -35,7 +40,9 @@ jobs:
 
   test:
     # "lowest" installs the oldest versions pyproject.toml allows, so a too-loose
-    # lower bound fails here instead of in a user's environment.
+    # lower bound fails here instead of in a user's environment. "latest"
+    # upgrades every dependency to the newest version pyproject.toml allows,
+    # which is what a new `pip install pydantic-ai-photon` gets.
     name: Test (Python ${{ matrix.python }}, ${{ matrix.resolution }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -47,6 +54,8 @@ jobs:
         include:
           - python: "3.11"
             resolution: lowest
+          - python: "3.14"
+            resolution: latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,6 +68,8 @@ jobs:
         run: uv sync --locked
       - if: matrix.resolution == 'lowest'
         run: uv sync --resolution lowest-direct
+      - if: matrix.resolution == 'latest'
+        run: uv sync --upgrade
       - run: uv run --no-sync pytest
 
   build:

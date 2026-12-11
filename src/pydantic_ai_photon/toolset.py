@@ -46,7 +46,16 @@ from pydantic_ai_photon.models import (
 
 __all__ = ["PhotonToolset", "enabled_tools", "build_instructions"]
 
-_CONTROL_CONTENT = frozenset({"space.typing.update", "message.read", "space.participants.update"})
+_CONTROL_CONTENT = frozenset(
+    {
+        "typing",
+        "space.typing.update",
+        "message.read",
+        "profile",
+        "space.profile.share",
+        "space.participants.update",
+    }
+)
 """Records Photon stores as messages that carry no conversation content."""
 
 _RETRY_CODES = frozenset(
@@ -56,6 +65,7 @@ _FAILED_CODES = frozenset(
     {
         "SHARED_LINE_INBOUND_REQUIRED",
         "SPACE_REQUIRES_OWNED_AGENT",
+        "SPACE_CREATION_PENDING",
         "SMS_CAMPAIGN_NOT_ELIGIBLE",
         "ATTACHMENT_SOURCE_REFUSED",
         "ATTACHMENT_TOO_LARGE",
@@ -293,6 +303,13 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
                 "A shared line cannot start a conversation; the person has to write first. "
                 "Use the space_id from the person's inbound message."
             )
+        if error.code == "SPACE_CREATION_PENDING":
+            if has_list_spaces:
+                return (
+                    f"The conversation is being created in the background. Use {list_spaces_name} "
+                    "to look up its space_id once it is ready."
+                )
+            return "The conversation is being created in the background. Wait for it to finish before sending."
         if error.hint:
             if self._tool_prefix and error.code == "UNSUPPORTED_CONTENT":
                 return error.hint.replace("Call send_message ", f"Call {self._tool_name('send_message')} ")
@@ -312,7 +329,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
 
     def _for_model(self, tool: str, error: PhotonToolError) -> Exception:
         retry = error.code in _RETRY_CODES or error.code == "NOT_FOUND" or error.code.endswith("_NOT_FOUND")
-        if error.code == "SPACE_REQUIRES_OWNED_AGENT" and "list_spaces" in self.enabled:
+        if error.code in {"SPACE_REQUIRES_OWNED_AGENT", "SPACE_CREATION_PENDING"} and "list_spaces" in self.enabled:
             retry = True
         if not retry and error.code not in _FAILED_CODES:
             return error

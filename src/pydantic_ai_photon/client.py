@@ -401,13 +401,19 @@ class PhotonClient:
         if platform == "imessage":
             participants.sort(key=lambda user_id: user_id not in agent_ids)
         space = cast(
-            dict[str, Any],
+            dict[str, Any] | None,
             await self.request(
                 "create_or_get_space",
                 body={"platform": platform, "participantIds": participants},
                 headers={"idempotency_key": idempotency_key},
             ),
         )
+        if space is None:
+            raise PhotonToolError(
+                "SPACE_CREATION_PENDING",
+                "Photon accepted the conversation creation asynchronously (HTTP 202); no space ID is available yet.",
+                status=202,
+            )
         self._spaces.put(space["id"], space)
         in_space = [aid for aid in agent_ids if aid in set(space.get("participantIds") or participants)]
         if len(in_space) == 1:

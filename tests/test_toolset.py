@@ -286,6 +286,17 @@ async def test_owned_agent_hint_follows_list_spaces(photon: respx.MockRouter, fi
     assert outcome(on_part) == "retried" and "list_spaces" in str(on_part.content)
 
 
+async def test_async_space_creation_hint_follows_list_spaces(photon: respx.MockRouter, fixed: PhotonClient) -> None:
+    photon.post(api_url("/spaces")).respond(202)
+    call = ("create_or_get_space", {"platform": "imessage", "participant_ids": [HUMAN, "pho_usr_alice"]})
+    off = await agent_for(PhotonToolset[None](fixed), call).run("x")
+    on = await agent_for(PhotonToolset[None](fixed, all_tools=True), call).run("x")
+    off_part, on_part = tool_results(off.all_messages())[0], tool_results(on.all_messages())[0]
+    assert outcome(off_part) == "failed" and "list_spaces" not in str(off_part.content)
+    assert "SPACE_CREATION_PENDING" in str(off_part.content)
+    assert outcome(on_part) == "retried" and "list_spaces" in str(on_part.content)
+
+
 async def test_telegram_hint_mentions_list_spaces_only_when_on(photon: respx.MockRouter, fixed: PhotonClient) -> None:
     photon.post(api_url("/spaces")).mock(return_value=problem(422, "OPERATION_UNAVAILABLE"))
     call = ("create_or_get_space", {"platform": "telegram", "participant_ids": [HUMAN]})
@@ -353,6 +364,9 @@ async def test_reading_a_conversation_uses_our_perspective_and_drops_records(
                 message_json("pho_msg_2", content={"type": "space.typing.update", "typing": True}),
                 message_json("pho_msg_3", content={"type": "message.read", "messageId": "x"}),
                 message_json("pho_msg_4", content={"type": "space.participants.update", "added": [], "removed": []}),
+                message_json("pho_msg_5", content={"type": "typing", "active": True}),
+                message_json("pho_msg_6", content={"type": "profile"}),
+                message_json("pho_msg_7", content={"type": "space.profile.share"}),
             ],
             next_page_token="next",
         )

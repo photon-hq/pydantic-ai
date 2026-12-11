@@ -136,6 +136,17 @@ async def test_imessage_spaces_list_our_line_first(photon: respx.MockRouter, cli
     assert route.calls.last.request.headers["idempotency-key"] == "space-1"
 
 
+async def test_async_space_creation_202_raises_pending_tool_error(
+    photon: respx.MockRouter, make_client: ClientFactory
+) -> None:
+    client = make_client(agent_user_id=LINE)
+    photon.post(api_url("/spaces")).respond(202)
+    with pytest.raises(PhotonToolError) as raised:
+        await client.create_or_get_space("imessage", [HUMAN, "pho_usr_alice"], idempotency_key="space-202")
+    assert raised.value.code == "SPACE_CREATION_PENDING"
+    assert raised.value.status == 202
+
+
 # -- sending -------------------------------------------------------------------
 
 
