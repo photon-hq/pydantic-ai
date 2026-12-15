@@ -24,7 +24,8 @@ classifiers = [
 ]
 dependencies = [
   "pydantic-ai-slim>=2.76.0,<3",
-  "photonhq-api>=0.13.0,<1",
+  # The SDK's dated entry point may break in a minor release, as 0.13.0 broke 0.1.1. Raise the cap after testing.
+  "photonhq-api>=0.13.0,<0.14",
 ]
 
 [project.optional-dependencies]
