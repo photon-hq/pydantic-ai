@@ -289,7 +289,7 @@ wheels = [
 
 [[package]]
 name = "photonhq-api"
-version = "0.12.0"
+version = "0.13.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "email-validator" },
@@ -297,9 +297,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "standardwebhooks" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0b/a7/88940f8d6c2c8ca8474fa211b5becf1b2506830240980039d1e8d014ea89/photonhq_api-0.12.0.tar.gz", hash = "sha256:a97861f6fdabd82188e5faeeb1c6cf33124a536cc64da2cb51022bf557a9659e", size = 262040, upload-time = "2026-12-09T11:44:57.555Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9d/47/b035f7177edaa53e50052644921212b024270aebb3fbf091126ca1233c77/photonhq_api-0.13.0.tar.gz", hash = "sha256:b5c35ef167e73fb72d04048bcf5d0c2b8ef065f5e25f1d45926eef07f5882add", size = 285432, upload-time = "2026-12-15T03:09:51.37Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7e/7f/46057655af7afc2a0cc0be372fc09a4e878b91d5669cfb5043d1ca494bfa/photonhq_api-0.12.0-py3-none-any.whl", hash = "sha256:ced6949e6428e8d51d0eb63dab2558bded7ffa33943531be3a185a5f05dd4c5c", size = 257723, upload-time = "2026-12-09T11:44:56.162Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/77/5d8b27aba09c44b527207b4ddc03cf579de016b7977225ade8f43609661f/photonhq_api-0.13.0-py3-none-any.whl", hash = "sha256:4b4de11dd03efa8dc46ded35cacc55fe30d39b87ec87f842b6ddd062eae63445", size = 295778, upload-time = "2026-12-15T03:09:49.862Z" },
 ]
 
 [[package]]
@@ -342,7 +342,7 @@ wheels = [
 
 [[package]]
 name = "pydantic-ai-photon"
-version = "0.1.1"
+version = "0.2.0"
 source = { editable = "." }
 dependencies = [
     { name = "photonhq-api" },
@@ -377,7 +377,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", marker = "extra == 'examples'", specifier = ">=0.115" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.115" },
-    { name = "photonhq-api", specifier = ">=0.12.0,<1" },
+    { name = "photonhq-api", specifier = ">=0.13.0,<0.14" },
     { name = "pydantic-ai-harness", marker = "extra == 'sqlite'", specifier = ">=0.77,<1" },
     { name = "pydantic-ai-slim", specifier = ">=2.76.0,<3" },
     { name = "uvicorn", marker = "extra == 'examples'", specifier = ">=0.32" },

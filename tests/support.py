@@ -164,7 +164,13 @@ def event_json(
     }
     if receiver_id is not None:
         message["receivedBy"] = {"id": receiver_id}
-    return {"id": event_id, "type": type, "data": {"projectId": project_id, "object": message}, **extra}
+    return {
+        "id": event_id,
+        "type": type,
+        "apiVersion": "2026-07-01",
+        "data": {"projectId": project_id, "object": message},
+        **extra,
+    }
 
 
 def signed(

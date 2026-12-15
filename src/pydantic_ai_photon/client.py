@@ -16,8 +16,16 @@ from os import getenv
 from types import TracebackType
 from typing import Any, Generic, TypeVar, cast
 
-import photon_api.rpc_generated as rpc
-from photon_api import ApiError, AsyncPhoton, PhotonError, ResponseValidationError, UploadFile
+import photon_api.v2026_07_01.rpc_generated as rpc
+from photon_api import (
+    ApiError,
+    ApiVersionError,
+    HttpApiVersionErrorOrigin,
+    PhotonError,
+    ResponseValidationError,
+    UploadFile,
+)
+from photon_api.v2026_07_01 import API_VERSION, AsyncPhoton
 from pydantic import SecretStr, ValidationError
 
 from pydantic_ai_photon._attachments import PreparedAttachment
@@ -27,8 +35,9 @@ __all__ = ["DEFAULT_BASE_URL", "PHOTON_API_VERSION", "MessageContent", "PhotonCl
 
 logger = logging.getLogger(__name__)
 
-PHOTON_API_VERSION = "2026-07-01"
-"""The Photon API version this package is written against, sent as ``Photon-Version`` on every request."""
+PHOTON_API_VERSION = API_VERSION
+"""The Photon API version this package is written against. The dated SDK client sends it as ``Photon-Version``
+on every request."""
 
 DEFAULT_BASE_URL = "https://api.photon.codes"
 
@@ -116,6 +125,19 @@ def _resource_id(user: Mapping[str, Any]) -> str | None:
     return resource if isinstance(resource, str) and resource else None
 
 
+def _remediation(value: Any) -> str | None:
+    """What a problem's ``remediation`` tells the caller to do: its ``action``, then its ``documentation`` link."""
+    if isinstance(value, str):
+        return value or None
+    if not isinstance(value, Mapping):
+        return None
+    remediation = cast(Mapping[str, Any], value)
+    action, documentation = remediation.get("action"), remediation.get("documentation")
+    if not isinstance(action, str) or not action:
+        return None
+    return f"{action} See {documentation}" if isinstance(documentation, str) and documentation else action
+
+
 def _dump(result: Any) -> Any:
     if result is None or isinstance(result, bytes | dict | list):
         return result
@@ -197,7 +219,7 @@ class PhotonClient:
             await sdk.close()
 
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._api_key.get_secret_value()}", "Photon-Version": PHOTON_API_VERSION}
+        return {"Authorization": f"Bearer {self._api_key.get_secret_value()}"}
 
     def _client(self) -> AsyncPhoton:
         if self._sdk is None:
@@ -210,6 +232,8 @@ class PhotonClient:
     def _to_tool_error(self, error: Exception) -> PhotonToolError:
         if isinstance(error, PhotonToolError):
             return error
+        if isinstance(error, ApiVersionError) and isinstance(error.origin, HttpApiVersionErrorOrigin):
+            error = error.origin.error
         if isinstance(error, ApiError):
             body = cast(dict[str, Any], error.body) if isinstance(error.body, dict) else {}
             code = str(body.get("code") or f"HTTP_{error.status}")
@@ -221,11 +245,11 @@ class PhotonClient:
             ]
             if issues:
                 message = f"{message}: " + "; ".join(issues)
-            remediation = body.get("remediation")
+            remediation = _remediation(body.get("remediation"))
             return PhotonToolError(
                 code,
                 self._scrub(message),
-                hint=self._scrub(str(remediation)) if remediation else None,
+                hint=self._scrub(remediation) if remediation else None,
                 status=error.status,
                 request_id=error.request_id,
             )

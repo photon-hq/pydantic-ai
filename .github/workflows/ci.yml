@@ -5,9 +5,10 @@ on:
   push:
     branches: [main]
   merge_group:
-  # Weekly, so a new pydantic-ai or photonhq-api release that breaks the package
-  # fails here even when nobody pushes. Saturday 16:00 UTC, before the Capy
-  # maintenance automation runs at 10:00 Pacific and reads the result.
+  # Weekly, so a new pydantic-ai release that breaks the package fails here even
+  # when nobody pushes. A new photonhq-api minor is above the cap in pyproject.toml
+  # and is not tested here; the Capy maintenance automation follows those. Saturday
+  # 16:00 UTC, before that automation runs at 10:00 Pacific and reads the result.
   schedule:
     - cron: "0 16 * * 6"
 

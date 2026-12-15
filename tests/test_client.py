@@ -25,7 +25,7 @@ from support import (
 
 from pydantic_ai_photon import PhotonClient, PhotonToolError
 from pydantic_ai_photon._attachments import PreparedAttachment
-from pydantic_ai_photon.client import MessageContent
+from pydantic_ai_photon.client import MessageContent, is_retryable
 
 
 def test_reads_the_environment(photon_env: None) -> None:
@@ -233,6 +233,32 @@ async def test_remediation_hint_is_scrubbed(photon: respx.MockRouter, client: Ph
     assert raised.value.hint is not None
     assert API_KEY not in raised.value.hint
     assert "[REDACTED]" in raised.value.hint
+
+
+async def test_a_remediation_object_becomes_its_action_and_link(photon: respx.MockRouter, client: PhotonClient) -> None:
+    remediation = {
+        "action": "Wait a moment, then retry.",
+        "documentation": "https://photon.codes/docs/problems/rate-limited",
+    }
+    photon.get(api_url(f"/spaces/{SPACE}")).mock(
+        return_value=problem(429, "RATE_LIMITED", "Too many requests.", remediation=remediation)
+    )
+    with pytest.raises(PhotonToolError) as raised:
+        await client.request("get_space", path={"spaceId": SPACE})
+    assert raised.value.hint == "Wait a moment, then retry. See https://photon.codes/docs/problems/rate-limited"
+
+
+@pytest.mark.parametrize("status, code", [(400, "INVALID_API_VERSION"), (410, "RETIRED_API_VERSION")])
+async def test_api_version_errors_keep_their_code(
+    photon: respx.MockRouter, client: PhotonClient, status: int, code: str
+) -> None:
+    response = problem(status, code, "Photon-Version is not supported.", supportedVersions=["2026-07-01"])
+    response.headers["x-request-id"] = "pho_req_version"
+    photon.get(api_url(f"/spaces/{SPACE}")).mock(return_value=response)
+    with pytest.raises(PhotonToolError) as raised:
+        await client.request("get_space", path={"spaceId": SPACE})
+    assert (raised.value.code, raised.value.status, raised.value.request_id) == (code, status, "pho_req_version")
+    assert not is_retryable(raised.value)
 
 
 async def test_resolve_sender_refreshes_when_cached_space_has_multiple_candidates(
