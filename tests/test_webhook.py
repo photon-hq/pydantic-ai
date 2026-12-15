@@ -87,7 +87,11 @@ def _unsigned(body: bytes) -> dict[str, str]:
     return {}
 
 
-@pytest.mark.parametrize("headers", [_tampered, _expired, _other_secret, _unsigned])
+def _other_delivery_id(body: bytes) -> dict[str, str]:
+    return signed(body, delivery_id="evt_other")
+
+
+@pytest.mark.parametrize("headers", [_tampered, _expired, _other_secret, _unsigned, _other_delivery_id])
 def test_bad_signatures_are_auth_errors(headers: Any) -> None:
     body = body_of(event_json())
     with pytest.raises(WebhookAuthError):
@@ -98,12 +102,16 @@ def test_bad_signatures_are_auth_errors(headers: Any) -> None:
     "event, delivery_id",
     [
         (event_json(project_id="pho_prj_other"), "evt_1"),
-        (event_json(), "evt_other"),
         (event_json(apiVersion="2099-01-01"), "evt_1"),
-        ({"id": "evt_1", "type": "message.received", "data": {"projectId": PROJECT}}, "evt_1"),
-        ({"id": "evt_1"}, "evt_1"),
+        (
+            {"id": "evt_1", "type": "message.received", "apiVersion": "2026-07-01", "data": {"projectId": PROJECT}},
+            "evt_1",
+        ),
+        ({"id": "evt_1", "apiVersion": "2026-07-01"}, "evt_1"),
+        ({key: value for key, value in event_json().items() if key != "apiVersion"}, "evt_1"),
+        ([event_json()], "evt_1"),
     ],
-    ids=["other-project", "id-mismatch", "unsupported-version", "no-message", "no-type"],
+    ids=["other-project", "unsupported-version", "no-message", "no-type", "no-version", "not-an-object"],
 )
 def test_unusable_events_are_payload_errors(event: dict[str, Any], delivery_id: str) -> None:
     body = body_of(event)

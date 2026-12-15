@@ -21,7 +21,7 @@ from types import TracebackType
 from typing import Any, Generic, cast
 from weakref import WeakValueDictionary
 
-from photon_api import WebhookVerificationError, verify_webhook
+from photon_api import EventDecodeError, WebhookVerificationError, verify_webhook
 from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
 from pydantic_ai.conversation import Conversation
 from pydantic_ai.conversation_store import ConversationConflict, ConversationStore
@@ -65,7 +65,7 @@ _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 
 class WebhookAuthError(Exception):
-    """The delivery has no valid signature. Answer it with 401."""
+    """The delivery has no valid signature, or its ``webhook-id`` is not the event's ID. Answer it with 401."""
 
 
 class WebhookPayloadError(Exception):
@@ -216,9 +216,10 @@ def parse_webhook(
     The timestamp must be within five minutes, and during a secret rotation either secret verifies.
 
     Raises:
-        WebhookAuthError: The signature is missing or wrong. Answer 401.
-        WebhookPayloadError: The event is malformed, belongs to another project, or uses an API
-            version this package does not read. Answer 400.
+        WebhookAuthError: The signature is missing or wrong, or the ``webhook-id`` header is not the
+            event's ID. Answer 401.
+        WebhookPayloadError: The body is not a JSON event, or the event is malformed, belongs to another
+            project, or uses an API version this package does not read. Answer 400.
         ValueError: No signing secret is configured, or it is not a ``whsec_`` secret.
     """
     signing_secret = secret or getenv("PHOTON_WEBHOOK_SECRET")
@@ -228,14 +229,9 @@ def parse_webhook(
         verify_webhook(body, headers, secret=signing_secret)
     except WebhookVerificationError as error:
         raise WebhookAuthError(str(error)) from None
-    try:
-        payload = json.loads(body)
-    except ValueError:
-        raise WebhookPayloadError("The body is not JSON") from None
-    event = PhotonWebhookEvent.from_payload(payload)
-    delivery_id = next((value for name, value in headers.items() if name.lower() == "webhook-id"), None)
-    if delivery_id != event.id:
-        raise WebhookPayloadError("The webhook-id header does not match the event ID")
+    except EventDecodeError as error:
+        raise WebhookPayloadError(str(error)) from None
+    event = PhotonWebhookEvent.from_payload(json.loads(body))
     if expected_project_id is not None and event.project_id != expected_project_id:
         raise WebhookPayloadError("The event belongs to another project")
     return event
