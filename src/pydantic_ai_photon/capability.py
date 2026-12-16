@@ -44,6 +44,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
     exclude_tools: tuple[ToolName, ...] | None = None
     all_tools: bool = False
     approval_policy: ApprovalPolicy[AgentDepsT] | bool = True
+    allowed_recipients: tuple[str, ...] | None = None
     include_instructions: bool = True
     tool_prefix: str | None = None
     attachment_dir: Path | None = None
@@ -61,6 +62,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         exclude_tools: Sequence[ToolName] | None = None,
         all_tools: bool = False,
         approval_policy: ApprovalPolicy[AgentDepsT] | bool = True,
+        allowed_recipients: Sequence[str] | None = None,
         include_instructions: bool = True,
         tool_prefix: str | None = None,
         attachment_dir: str | Path | None = None,
@@ -83,6 +85,9 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
             all_tools: Turn on every tool.
             approval_policy: ``True`` (default) asks for approval on every send, ``False`` never does, and a
                 function ``(ctx, tool_def, tool_args) -> bool`` decides per call.
+            allowed_recipients: The only people the model may message, as phone numbers, email addresses, or
+                platform usernames. Checked on every send, replies and approved sends included. Defaults to
+                no restriction; an empty list allows nobody.
             include_instructions: Add a short system instruction about the tools that are on.
             tool_prefix: A prefix for the tool names, such as ``"photon"`` for ``photon_send_message``.
             attachment_dir: A directory the model may send local files from.
@@ -108,6 +113,9 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         self.exclude_tools = tuple(exclude_tools) if exclude_tools is not None else None
         self.all_tools = all_tools
         self.approval_policy = approval_policy
+        if isinstance(allowed_recipients, str):
+            raise ValueError("allowed_recipients must be a list of handles, not a single string.")
+        self.allowed_recipients = tuple(allowed_recipients) if allowed_recipients is not None else None
         self.include_instructions = include_instructions
         self.tool_prefix = tool_prefix
         self.attachment_dir = Path(attachment_dir) if attachment_dir is not None else None
@@ -127,6 +135,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
             self.client,
             include_tools=self._enabled,
             approval_policy=self.approval_policy,
+            allowed_recipients=self.allowed_recipients,
             attachment_dir=self.attachment_dir,
             attachment_roots=self.attachment_roots,
             id=self.id,
@@ -149,6 +158,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         exclude_tools: list[ToolName] | None = None,
         all_tools: bool = False,
         approval_policy: bool = True,
+        allowed_recipients: list[str] | None = None,
         include_instructions: bool = True,
         tool_prefix: str | None = None,
         attachment_dir: str | None = None,
@@ -170,6 +180,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
             exclude_tools=exclude_tools,
             all_tools=all_tools,
             approval_policy=approval_policy,
+            allowed_recipients=allowed_recipients,
             include_instructions=include_instructions,
             tool_prefix=tool_prefix,
             attachment_dir=attachment_dir,
@@ -209,6 +220,7 @@ class PhotonCapability(AbstractCapability[AgentDepsT]):
         """
         context = active_reply(project_id)
         if context is not None and isinstance(result.output, str):
+            context.allowed_recipients = self._toolset.allowed_recipients
             context.auto_reply_allowed = self._toolset.plain_reply_allowed(ctx, context.space_id, result.output)
         return result
 
