@@ -21,6 +21,7 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_core import to_jsonable_python
 
 from pydantic_ai_photon._attachments import AttachmentPolicy, PreparedAttachment, read_attachment
+from pydantic_ai_photon._recipients import AllowedRecipients
 from pydantic_ai_photon._reply import active_reply, current_reply
 from pydantic_ai_photon.approval import ApprovalPolicy
 from pydantic_ai_photon.client import MessageContent, PhotonClient, is_retryable
@@ -70,6 +71,7 @@ _FAILED_CODES = frozenset(
         "ATTACHMENT_SOURCE_REFUSED",
         "ATTACHMENT_TOO_LARGE",
         "SENDER_UNRESOLVED",
+        "RECIPIENT_NOT_ALLOWED",
     }
 )
 
@@ -192,6 +194,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         exclude_tools: Sequence[ToolName] | None = None,
         all_tools: bool = False,
         approval_policy: ApprovalPolicy[AgentDepsT] | bool = True,
+        allowed_recipients: Sequence[str] | None = None,
         attachment_dir: str | Path | None = None,
         attachment_roots: Sequence[str | Path] | None = None,
         id: str | None = "photon",
@@ -207,6 +210,9 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             all_tools: Turn on every tool.
             approval_policy: ``True`` (default) asks for approval on every send, ``False`` never does, and a
                 function ``(ctx, tool_def, tool_args) -> bool`` decides per call.
+            allowed_recipients: The only people the model may message, as phone numbers, email addresses, or
+                platform usernames. Checked on every send, replies and approved sends included. Defaults to
+                no restriction; an empty list allows nobody.
             attachment_dir: A directory the model may send local files from.
             attachment_roots: The directories the model may send local files from. Defaults to
                 ``attachment_dir``; an empty list turns local files off.
@@ -219,6 +225,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
         self._tool_prefix = _tool_prefix
         self.enabled: tuple[ToolName, ...] = enabled_tools(include_tools, exclude_tools, all_tools)
         self.approval_policy = approval_policy
+        self.allowed_recipients = AllowedRecipients(allowed_recipients) if allowed_recipients is not None else None
         directory = Path(attachment_dir) if attachment_dir is not None else None
         roots = [Path(root) for root in attachment_roots] if attachment_roots is not None else []
         if attachment_roots is None and directory is not None:
@@ -270,13 +277,18 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[AgentDepsT], tool: ToolsetTool[AgentDepsT]
     ) -> Any:
-        if (
-            name == "send_message"
-            and not ctx.tool_call_approved
-            and self._needs_approval(ctx, tool.tool_def, tool_args)
-        ):
-            raise ApprovalRequired
         try:
+            if (
+                name == "send_message"
+                and not ctx.tool_call_approved
+                and self._needs_approval(ctx, tool.tool_def, tool_args)
+            ):
+                if self.allowed_recipients is not None:
+                    # Checked again when the approved call is sent. Checking here too means nobody is asked to
+                    # approve a message that would be refused.
+                    content = MessageContent.prepare(tool_args.get("text"), email=tool_args.get("email"))
+                    await self.client.check_recipients(self.allowed_recipients, tool_args["space_id"], content)
+                raise ApprovalRequired
             return await super().call_tool(name, tool_args, ctx, tool)
         except PhotonToolError as error:
             raise self._for_model(name, error) from None
@@ -323,6 +335,7 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
                 "On a shared line the other person has to write first. Do not retry; tell the user."
             ),
             "SMS_CAMPAIGN_NOT_ELIGIBLE": "SMS needs 10DLC registration before this project can send. Do not retry.",
+            "RECIPIENT_NOT_ALLOWED": "This agent may not message them. Do not retry; tell the user.",
             "ATTACHMENT_SOURCE_REFUSED": "Send the content as text instead.",
             "ATTACHMENT_TOO_LARGE": "Send a smaller file, or the content as text.",
         }.get(error.code)
@@ -348,6 +361,8 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             platform: The platform to reach them on.
             handle: A phone number in E.164 form (+14155550100), an email address, or a platform username.
         """
+        if self.allowed_recipients is not None:
+            self.allowed_recipients.check([handle])
         user = await self.client.request("create_or_get_user", body={"platform": platform, "handle": handle})
         return summarize_user(user)
 
@@ -367,6 +382,8 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             participant_ids: User IDs from create_or_get_user. One ID for a direct conversation.
         """
         client = self.client
+        if self.allowed_recipients is not None:
+            await client.check_people(self.allowed_recipients, participant_ids)
         reply = active_reply(client.project_id)
         inbound_line = reply.agent_user_id if reply is not None and reply.platform == platform else None
         preferred_line = reply.agent_user_id if reply is not None and reply.platform is None else None
@@ -474,7 +491,13 @@ class PhotonToolset(FunctionToolset[AgentDepsT]):
             key = f"send-{uuid4()}"
         sender = reply.agent_user_id if reply is not None else None
         try:
-            sent = await client.send(space_id, content, idempotency_key=key, sender_id=sender)
+            sent = await client.send(
+                space_id,
+                content,
+                idempotency_key=key,
+                sender_id=sender,
+                allowed_recipients=self.allowed_recipients,
+            )
         except PhotonToolError as error:
             if error.code == "IDEMPOTENCY_KEY_REUSED":
                 if reply is not None:

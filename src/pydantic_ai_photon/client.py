@@ -29,6 +29,7 @@ from photon_api.v2026_07_01 import API_VERSION, AsyncPhoton
 from pydantic import SecretStr, ValidationError
 
 from pydantic_ai_photon._attachments import PreparedAttachment
+from pydantic_ai_photon._recipients import AllowedRecipients, normalize_handle
 from pydantic_ai_photon.models import EmailOptions, PhotonToolError, TelegramOptions
 
 __all__ = ["DEFAULT_BASE_URL", "PHOTON_API_VERSION", "MessageContent", "PhotonClient"]
@@ -104,6 +105,10 @@ class MessageContent:
             "attachments": [(file.filename, file.content_type, file.digest) for file in self.attachments],
             **self.channel_options,
         }
+
+    def email_addresses(self, *fields: str) -> list[str]:
+        email = self.channel_options.get("email", {})
+        return [mailbox["address"] for field in fields for mailbox in email.get(field, [])]
 
 
 def _input_model(operation: str) -> Any:
@@ -446,6 +451,45 @@ class PhotonClient:
 
     # -- sending -----------------------------------------------------------------
 
+    async def check_people(
+        self, allowed: AllowedRecipients, user_ids: Sequence[str], extra_handles: Sequence[str] = ()
+    ) -> list[str]:
+        """Refuse unless every one of these users, apart from the project's own lines, is allowed.
+
+        Returns their handles.
+        """
+        users = await asyncio.gather(
+            *(self.request("get_user", path={"userId": user_id}) for user_id in dict.fromkeys(user_ids))
+        )
+        people = [str(user.get("handle") or "") for user in users if user.get("kind") != "agent"]
+        allowed.check(people)
+        if extra_handles:
+            allowed.check(extra_handles)
+        return people
+
+    async def check_recipients(
+        self, allowed: AllowedRecipients, space_id: str, content: MessageContent
+    ) -> Mapping[str, dict[str, Any]]:
+        """Refuse a send that would reach anyone who is not allowed. Returns the channel options to send with.
+
+        The space is read fresh, because people can join a group after it was cached.
+        """
+        space = cast(dict[str, Any], await self.request("get_space", path={"spaceId": space_id}))
+        people = await self.check_people(
+            allowed, space.get("participantIds") or [], content.email_addresses("cc", "bcc", "replyTo")
+        )
+        if space.get("platform") != "email":
+            return content.channel_options
+        # Photon fills an omitted To and Cc from the email being answered, including its Reply-To, which can name
+        # people who are not in the space. Setting both, even to an empty list, sends to the checked people only.
+        copied = {normalize_handle(address) for address in content.email_addresses("cc", "bcc")}
+        email = {
+            "cc": [],
+            **content.channel_options.get("email", {}),
+            "to": [{"address": person} for person in people if normalize_handle(person) not in copied],
+        }
+        return {**content.channel_options, "email": email}
+
     async def send(
         self,
         space_id: str,
@@ -453,10 +497,17 @@ class PhotonClient:
         *,
         idempotency_key: str,
         sender_id: str | None = None,
+        allowed_recipients: AllowedRecipients | None = None,
     ) -> dict[str, Any]:
-        """Upload the attachments, then send text, attachments, or both as one message."""
+        """Upload the attachments, then send text, attachments, or both as one message.
+
+        With ``allowed_recipients``, nothing is uploaded or sent unless everyone it would reach is allowed.
+        """
         if not content.text and not content.attachments:
             raise PhotonToolError("INVALID_INPUT", "Pass text, attachments, or both.")
+        channel_options = content.channel_options
+        if allowed_recipients is not None:
+            channel_options = await self.check_recipients(allowed_recipients, space_id, content)
         sender = sender_id or await self.resolve_sender(space_id)
         parts: list[dict[str, Any]] = []
         if content.text:
@@ -473,7 +524,7 @@ class PhotonClient:
             "spaceId": space_id,
             "senderId": sender,
             "content": parts[0] if len(parts) == 1 else {"type": "group", "parts": parts},
-            **content.channel_options,
+            **channel_options,
         }
         if content.parent_message_id:
             message["parentMessageId"] = content.parent_message_id

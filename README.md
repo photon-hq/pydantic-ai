@@ -63,6 +63,22 @@ if isinstance(result.output, DeferredToolRequests):
 | A function `(ctx, tool_def, tool_args) -> bool` | Return `True` when a call needs approval. |
 | `False` | Sends go out without confirmation. |
 
+## Limiting who can be messaged
+
+`allowed_recipients` lists the only people the agent may message. A message to anyone else is refused, even if someone approved it:
+
+```python
+PhotonCapability(allowed_recipients=["+14155550100", "sam@example.com"])
+```
+
+- **Where it applies:** every `send_message` call and every automatic reply. The agent does not answer someone who is off the list, even when they write first. `create_or_get_user` and `create_or_get_space` refuse them too.
+- **Groups:** everyone Photon lists in the conversation must be on the list.
+- **Email:** `cc`, `bcc`, and `reply_to` addresses must be on the list. The email goes only to the people in the conversation and those copies, so a Reply-To or Cc in the email being answered adds nobody.
+- **Handles:** list people the way each platform identifies them; see [Tools](#tools). Phone number punctuation and letter case do not matter.
+- **Default:** `None` means no restriction. An empty list allows nobody.
+
+The list limits who receives messages, not who can write to the agent or what it can read: a message from someone off the list still starts a run, and `list_messages` still reads every conversation. Each send also reads the conversation and its people from Photon first, so it takes a little longer.
+
 ## Tools
 
 | Tool | Default | What it does |
@@ -199,6 +215,7 @@ PhotonCapability(
     exclude_tools=None,
     all_tools=False,
     approval_policy=True,
+    allowed_recipients=None,  # the only people the agent may message; default: anyone
     include_instructions=True,  # a short system instruction about the tools that are on
     tool_prefix=None,  # "photon" names the tools photon_send_message, ...
     attachment_dir=None,  # the directory the agent may send local files from

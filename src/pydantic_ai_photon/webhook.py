@@ -30,6 +30,7 @@ from pydantic_ai.run import AgentRunResult
 from pydantic_ai.tools import AgentDepsT, ToolDenied
 
 from pydantic_ai_photon._event_log import EventLog
+from pydantic_ai_photon._recipients import AllowedRecipients
 from pydantic_ai_photon._reply import PhotonReplyContext, event_key, reply_context
 from pydantic_ai_photon.client import MessageContent, PhotonClient
 from pydantic_ai_photon.models import PhotonToolError
@@ -500,6 +501,7 @@ class InboundProcessor(Generic[AgentDepsT]):
             result,
             replied=context.replied,
             allowed=context.auto_reply_allowed,
+            allowed_recipients=context.allowed_recipients,
             event=last_event,
         )
         cancelled = f"; cancelled {len(pending.approvals)} send(s) waiting for approval" if deferred and pending else ""
@@ -516,6 +518,7 @@ class InboundProcessor(Generic[AgentDepsT]):
         *,
         replied: bool,
         allowed: bool | None,
+        allowed_recipients: AllowedRecipients | None,
         event: PhotonWebhookEvent | None = None,
     ) -> str:
         """Send the run's final text back when the agent did not reply itself. Returns what happened, for the log."""
@@ -543,8 +546,12 @@ class InboundProcessor(Generic[AgentDepsT]):
                 MessageContent.prepare(text, format="markdown"),
                 idempotency_key=event_key(event_id, "reply"),
                 sender_id=sender_id,
+                allowed_recipients=allowed_recipients,
             )
         except PhotonToolError as error:
+            if error.code == "RECIPIENT_NOT_ALLOWED":
+                logger.warning("Photon: not sending the final text in %s automatically: %s", space_id, error.message)
+                return "automatic reply refused by allowed_recipients"
             if error.code != "IDEMPOTENCY_KEY_REUSED":
                 raise
             return "automatic reply already sent before"
@@ -652,7 +659,14 @@ class InboundProcessor(Generic[AgentDepsT]):
                 replied = context.replied if context is not None else _replied_in_run(space_id, result)
                 allowed = context.auto_reply_allowed if context is not None else None
                 await self._send_reply(
-                    space_id, event_id, sender_id, result, replied=replied, allowed=allowed, event=last_event
+                    space_id,
+                    event_id,
+                    sender_id,
+                    result,
+                    replied=replied,
+                    allowed=allowed,
+                    allowed_recipients=context.allowed_recipients if context is not None else None,
+                    event=last_event,
                 )
             return result
 

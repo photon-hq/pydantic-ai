@@ -16,6 +16,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
+from pydantic_ai_photon._recipients import AllowedRecipients
+
 
 def event_key(event_id: str, suffix: str) -> str:
     """An idempotency key derived from an event, within Photon's limit of 1 to 255 printable ASCII characters."""
@@ -45,6 +47,8 @@ class PhotonReplyContext:
     """Whether the run's final text may go out without approval, as PhotonCapability's policy decided.
 
     None when nothing decided it."""
+    allowed_recipients: AllowedRecipients | None = None
+    """PhotonCapability's allowlist, which the final text has to pass too."""
     _counts: dict[str, int] = field(default_factory=dict[str, int])
     _released: dict[str, set[int]] = field(default_factory=dict[str, set[int]])
 
