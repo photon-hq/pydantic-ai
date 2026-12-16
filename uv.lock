@@ -289,17 +289,18 @@ wheels = [
 
 [[package]]
 name = "photonhq-api"
-version = "0.13.0"
+version = "0.14.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "email-validator" },
     { name = "httpx" },
     { name = "pydantic" },
     { name = "standardwebhooks" },
+    { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9d/47/b035f7177edaa53e50052644921212b024270aebb3fbf091126ca1233c77/photonhq_api-0.13.0.tar.gz", hash = "sha256:b5c35ef167e73fb72d04048bcf5d0c2b8ef065f5e25f1d45926eef07f5882add", size = 285432, upload-time = "2026-12-15T03:09:51.37Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/fc/c4/a8837cd82917643c1aed4334700dda54d3c1ea425a8e8679f2374f727a54/photonhq_api-0.14.0.tar.gz", hash = "sha256:1e5f87bb971eef327e098a76d8035d32b35215ac82543dfb6082bfbf1843197b", size = 331621, upload-time = "2026-12-16T12:37:07.227Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f3/77/5d8b27aba09c44b527207b4ddc03cf579de016b7977225ade8f43609661f/photonhq_api-0.13.0-py3-none-any.whl", hash = "sha256:4b4de11dd03efa8dc46ded35cacc55fe30d39b87ec87f842b6ddd062eae63445", size = 295778, upload-time = "2026-12-15T03:09:49.862Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/72/4d2ed2838e94b48bc35b3b9aceeba583fa9188e052b8ff4098d0259437f7/photonhq_api-0.14.0-py3-none-any.whl", hash = "sha256:1245123a7ba8803569b11162f30bd80804dd22f60c5ace8099078b85940fd905", size = 342177, upload-time = "2026-12-16T12:37:05.729Z" },
 ]
 
 [[package]]
@@ -377,7 +378,7 @@ dev = [
 requires-dist = [
     { name = "fastapi", marker = "extra == 'examples'", specifier = ">=0.115" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.115" },
-    { name = "photonhq-api", specifier = ">=0.13.0,<0.14" },
+    { name = "photonhq-api", specifier = ">=0.13.0,<0.15" },
     { name = "pydantic-ai-harness", marker = "extra == 'sqlite'", specifier = ">=0.77,<1" },
     { name = "pydantic-ai-slim", specifier = ">=2.76.0,<3" },
     { name = "uvicorn", marker = "extra == 'examples'", specifier = ">=0.32" },
