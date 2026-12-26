@@ -31,7 +31,7 @@ dependencies = [
 [project.optional-dependencies]
 # SQLite conversation storage for InboundProcessor. An extra, because pydantic-ai-harness pins
 # pydantic-ai-slim to its own exact version.
-sqlite = ["pydantic-ai-harness>=0.77,<1"]
+sqlite = ["pydantic-ai-harness>=0.77,<2"]
 examples = ["fastapi>=0.115", "uvicorn>=0.32"]
 fastapi = ["fastapi>=0.115"]
 
@@ -43,7 +43,7 @@ Documentation = "https://photon.codes/docs"
 dev = [
   "fastapi>=0.115",
   "opentelemetry-sdk>=1.30",
-  "pydantic-ai-harness>=0.77,<1",
+  "pydantic-ai-harness>=0.77,<2",
   "pyright==1.1.414",
   "pytest==9.2.0",
   "pytest-asyncio==1.5.0",
